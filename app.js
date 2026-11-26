@@ -874,6 +874,7 @@ function setupClientes() {
     if (clienteFichaActual) abrirModalCliente(clienteFichaActual);
   });
   document.getElementById("btnEliminarCliente").addEventListener("click", eliminarClienteActual);
+  setupFusionarCliente();
 }
 
 // ===================================================================
@@ -913,6 +914,138 @@ async function eliminarClienteActual() {
   document.getElementById("clienteFicha").classList.add("hidden");
   document.getElementById("clienteFichaVacio").classList.remove("hidden");
   await cargarClientes();
+}
+
+// ===================================================================
+// FUSIONAR CLIENTES (junta dos fichas del mismo cliente en una sola)
+// Pasa todos los remitos del duplicado al cliente que se mantiene y borra el duplicado.
+// ===================================================================
+function setupFusionarCliente() {
+  const ref = document.getElementById("btnEditarCliente");
+  if (!ref || document.getElementById("btnFusionarCliente")) return;
+  const btn = document.createElement("button");
+  btn.id = "btnFusionarCliente";
+  btn.type = "button";
+  btn.className = ref.className;
+  btn.textContent = "Fusionar con otro…";
+  ref.insertAdjacentElement("afterend", btn);
+  btn.addEventListener("click", abrirFusionCliente);
+}
+
+async function contarRemitosCliente(id) {
+  const { count } = await sb.from("remitos").select("id", { count: "exact", head: true }).eq("cliente_id", id);
+  return count || 0;
+}
+
+function abrirFusionCliente() {
+  const a = clienteFichaActual;
+  if (!a) return;
+  const previo = document.getElementById("modalFusion");
+  if (previo) previo.remove();
+
+  const ov = document.createElement("div");
+  ov.id = "modalFusion";
+  ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px;";
+  ov.innerHTML = `
+    <div style="background:#fff;color:#222;border-radius:10px;padding:20px;max-width:480px;width:100%;max-height:90vh;overflow:auto;box-shadow:0 8px 30px rgba(0,0,0,.3);font-size:14px;">
+      <h3 style="margin:0 0 6px">Fusionar clientes</h3>
+      <p style="margin:0 0 12px">Cliente actual: <strong>#${a.numero ?? "—"} ${esc(a.nombre)}</strong>.<br>Elegí el otro cliente (el duplicado) para juntarlos.</p>
+      <input id="fusionBuscar" type="text" placeholder="Buscar por nombre o dirección..." style="width:100%;box-sizing:border-box;padding:8px;margin-bottom:8px;">
+      <select id="fusionLista" size="7" style="width:100%;box-sizing:border-box;padding:4px;"></select>
+      <div id="fusionOpciones" style="margin-top:12px;"></div>
+      <p id="fusionMsg" style="color:#b00020;margin:8px 0 0;min-height:1em;"></p>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
+        <button type="button" id="fusionCancelar">Cancelar</button>
+        <button type="button" id="fusionConfirmar" disabled>Fusionar</button>
+      </div>
+    </div>`;
+  document.body.appendChild(ov);
+
+  const buscar = ov.querySelector("#fusionBuscar");
+  const lista = ov.querySelector("#fusionLista");
+  const opciones = ov.querySelector("#fusionOpciones");
+  const msg = ov.querySelector("#fusionMsg");
+  const confirmar = ov.querySelector("#fusionConfirmar");
+  let otro = null;
+
+  const pintarLista = () => {
+    const q = buscar.value.trim().toLowerCase();
+    const cand = clientesCache
+      .filter((c) => c.id !== a.id)
+      .filter((c) => (c.nombre || "").toLowerCase().includes(q) || (c.direccion || "").toLowerCase().includes(q))
+      .sort((x, y) => _cmp(x.nombre, y.nombre));
+    lista.innerHTML = cand.map((c) =>
+      `<option value="${esc(c.id)}">#${c.numero ?? "—"} ${esc(c.nombre)}${c.direccion ? " — " + esc(c.direccion) : ""}</option>`).join("");
+  };
+  pintarLista();
+  buscar.addEventListener("input", pintarLista);
+  buscar.focus();
+
+  lista.addEventListener("change", async () => {
+    otro = clientesCache.find((c) => String(c.id) === lista.value) || null;
+    msg.textContent = "";
+    if (!otro) { opciones.innerHTML = ""; confirmar.disabled = true; return; }
+    opciones.innerHTML = "Cargando...";
+    const [nA, nB] = await Promise.all([contarRemitosCliente(a.id), contarRemitosCliente(otro.id)]);
+    opciones.innerHTML = `
+      <p style="margin:0 0 6px"><strong>¿Con cuál nombre te quedás?</strong></p>
+      <label style="display:block;margin-bottom:6px;"><input type="radio" name="fusionMantener" value="a" checked>
+        #${a.numero ?? "—"} ${esc(a.nombre)} <small>(${nA} remito${nA === 1 ? "" : "s"}${a.direccion ? " · " + esc(a.direccion) : ""})</small></label>
+      <label style="display:block;margin-bottom:8px;"><input type="radio" name="fusionMantener" value="b">
+        #${otro.numero ?? "—"} ${esc(otro.nombre)} <small>(${nB} remito${nB === 1 ? "" : "s"}${otro.direccion ? " · " + esc(otro.direccion) : ""})</small></label>
+      <small>Los remitos de los dos quedan en el cliente que elijas y el otro se elimina. Si al que queda le falta teléfono, dirección o notas, se completan con los del otro. No se puede deshacer.</small>`;
+    confirmar.disabled = false;
+  });
+
+  const cerrar = () => ov.remove();
+  ov.querySelector("#fusionCancelar").addEventListener("click", cerrar);
+  ov.addEventListener("click", (e) => { if (e.target === ov) cerrar(); });
+
+  confirmar.addEventListener("click", async () => {
+    if (!otro) return;
+    const mantenerA = (ov.querySelector('input[name="fusionMantener"]:checked') || {}).value !== "b";
+    const keep = mantenerA ? a : otro;
+    const drop = mantenerA ? otro : a;
+    if (!confirm(`¿Fusionar "${drop.nombre}" dentro de "${keep.nombre}"?\n\n"${drop.nombre}" se elimina y sus remitos pasan a "${keep.nombre}". No se puede deshacer.`)) return;
+    confirmar.disabled = true;
+    msg.style.color = "#555";
+    msg.textContent = "Fusionando...";
+    const ok = await ejecutarFusion(keep, drop, msg);
+    if (ok) cerrar(); else confirmar.disabled = false;
+  });
+}
+
+async function ejecutarFusion(keep, drop, msg) {
+  msg.style.color = "#b00020";
+
+  // 1) Pasar los remitos del duplicado al cliente que se mantiene
+  const { error: eRem } = await sb.from("remitos").update({ cliente_id: keep.id }).eq("cliente_id", drop.id);
+  if (eRem) { msg.textContent = "Error al pasar los remitos: " + eRem.message; return false; }
+
+  // 2) Completar datos faltantes del que se mantiene
+  const campos = {};
+  ["telefono", "direccion"].forEach((k) => {
+    if (!String(keep[k] || "").trim() && String(drop[k] || "").trim()) campos[k] = drop[k];
+  });
+  const nk = String(keep.notas || "").trim(), nd = String(drop.notas || "").trim();
+  if (!nk && nd) campos.notas = drop.notas;
+  else if (nk && nd && nk !== nd) campos.notas = nk + "\n" + nd;
+  if (Object.keys(campos).length) {
+    const { error: eUp } = await sb.from("clientes").update(campos).eq("id", keep.id);
+    if (eUp) { msg.textContent = "Los remitos ya se pasaron, pero falló completar los datos: " + eUp.message; return false; }
+  }
+
+  // 3) Borrar el duplicado (ya sin remitos)
+  const { error: eDel } = await sb.from("clientes").delete().eq("id", drop.id);
+  if (eDel) { msg.textContent = "Los remitos ya se pasaron, pero no se pudo borrar el duplicado: " + eDel.message + ". Borralo a mano desde su ficha."; return false; }
+
+  // 4) Refrescar pantalla
+  const keepActualizado = { ...keep, ...campos };
+  if (clienteActual && clienteActual.id === drop.id) seleccionarCliente(keepActualizado);
+  await cargarClientes();
+  const fresco = clientesCache.find((c) => c.id === keep.id);
+  if (fresco) await abrirFichaCliente(fresco);
+  return true;
 }
 
 async function cargarClientes() {
@@ -1349,8 +1482,9 @@ async function cargarResumen() {
     const u = utilidadItems(r.remito_items);
     ventas += v; utilidad += u;
     const k = r.cliente_id;
-    if (!porC[k]) porC[k] = { nombre: r.clientes?.nombre || "—", remitos: 0, ventas: 0, utilidad: 0 };
+    if (!porC[k]) porC[k] = { nombre: r.clientes?.nombre || "—", remitos: 0, ventas: 0, utilidad: 0, lista: [] };
     porC[k].remitos += 1; porC[k].ventas += v; porC[k].utilidad += u;
+    porC[k].lista.push({ id: r.id, fecha: r.fecha || "", total: v, utilidad: u });
   });
 
   msg.textContent = validos.length ? "" : "No hay remitos en ese período.";
@@ -1361,12 +1495,33 @@ async function cargarResumen() {
     <div class="stat"><strong>${money(utilidad)}</strong><span>utilidad</span></div>`;
 
   if (clienteId) { porCliente.innerHTML = ""; return; }
-  const filas = Object.values(porC).sort((a, b) => b.ventas - a.ventas);
+  const filas = Object.entries(porC).sort((a, b) => b[1].ventas - a[1].ventas);
+  const celda = "padding:3px 6px;";
   porCliente.innerHTML = filas.length
     ? `<h3>Por cliente</h3>
+       <p style="margin:0 0 6px;font-size:12px;color:#777;">Tocá un cliente para ver sus remitos.</p>
        <table class="items-table">
          <thead><tr><th>Cliente</th><th class="num">Remitos</th><th class="num">Ventas</th><th class="num">Utilidad</th></tr></thead>
-         <tbody>${filas.map((f) => `<tr><td>${esc(f.nombre)}</td><td class="num">${f.remitos}</td><td class="num">${money(f.ventas)}</td><td class="num">${money(f.utilidad)}</td></tr>`).join("")}</tbody>
+         <tbody>${filas.map(([k, f]) => {
+           f.lista.sort((x, y) => String(y.fecha).localeCompare(String(x.fecha)) || String(y.id).localeCompare(String(x.id)));
+           const det = f.lista.map((r) => `<tr><td style="${celda}">${esc(r.fecha)}</td><td class="num" style="${celda}">${money(r.total)}</td><td class="num" style="${celda}">${money(r.utilidad)}</td></tr>`).join("");
+           return `<tr class="res-fila" style="cursor:pointer;"><td><span class="res-caret">▸</span> ${esc(f.nombre)}</td><td class="num">${f.remitos}</td><td class="num">${money(f.ventas)}</td><td class="num">${money(f.utilidad)}</td></tr>
+             <tr class="res-detalle" style="display:none;"><td colspan="4" style="background:#f7f7f4;padding:6px 12px 10px 28px;">
+               <table style="width:100%;font-size:13px;border-collapse:collapse;">
+                 <thead><tr><th style="text-align:left;${celda}">Fecha</th><th style="text-align:right;${celda}">Total</th><th style="text-align:right;${celda}">Utilidad</th></tr></thead>
+                 <tbody>${det}</tbody>
+               </table>
+             </td></tr>`;
+         }).join("")}</tbody>
        </table>`
     : "";
+
+  porCliente.querySelectorAll(".res-fila").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      const det = tr.nextElementSibling;
+      const abierto = det.style.display !== "none";
+      det.style.display = abierto ? "none" : "table-row";
+      tr.querySelector(".res-caret").textContent = abierto ? "▸" : "▾";
+    });
+  });
 }
