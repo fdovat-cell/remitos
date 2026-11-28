@@ -28,8 +28,10 @@ function fechaHoyLocal() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-const money = (n) =>
-  "$" + Number(n || 0).toLocaleString("es-UY", { maximumFractionDigits: 2 });
+const money = (n) => {
+  const v = Number(n || 0);
+  return (v < 0 ? "-" : "") + "$" + Math.abs(v).toLocaleString("es-UY", { maximumFractionDigits: 2 });
+};
 
 // Intenta varios nombres de campo posibles, por si productos.json usa
 // otra convención (verificar contra el archivo real de buscador-v2).
@@ -94,6 +96,7 @@ let clienteFichaActual = null;
 let modalItemEditandoModo = "manual";
 let editandoRemitoId = null; // id del remito guardado que se está editando (null = remito nuevo)
 let mostrarCostos = false;   // columna Costo visible en el remito en edición
+let descuentoPct = 0;        // % de descuento contado del remito en edición (0 = sin descuento)
 
 // ===================================================================
 // Init
@@ -343,6 +346,8 @@ function setupNuevoRemito() {
     }
   });
 
+  asegurarCampoDescuento();
+
   // ---- Ítem manual ----
   asegurarCampoCodigoManual();
   document.getElementById("btnItemManual").addEventListener("click", () => {
@@ -448,6 +453,51 @@ function escapeAttr(str) {
     .replace(/>/g, "&gt;");
 }
 
+// ---- Descuento contado ----
+// Se guarda como un renglón más del remito, con importe negativo y costo 0: así baja el total y la
+// utilidad en el mismo importe, y el costo no cambia. Solo existe cuando el % es mayor que 0.
+const DESC_PREFIJO = "Descuento contado";
+const esLineaDescuento = (it) => String((it && it.descripcion) || "").startsWith(DESC_PREFIJO);
+
+function lineaDescuento() {
+  const pct = Number(descuentoPct) || 0;
+  if (!(pct > 0)) return null;
+  const base = items.reduce((s, it) => s + it.cantidad * it.precio, 0);
+  const monto = Math.round(base * pct) / 100;
+  if (!(monto > 0)) return null;
+  return { codigo: "", descripcion: `${DESC_PREFIJO} ${pct}%`, cantidad: 1, precio: -monto, costo: 0 };
+}
+function itemsConDescuento() {
+  const d = lineaDescuento();
+  return d ? [...items, d] : [...items];
+}
+const totalRemito = () => itemsConDescuento().reduce((s, it) => s + it.cantidad * it.precio, 0);
+
+// Refresca total, importe del descuento y utilidad en pantalla.
+function actualizarTotales() {
+  document.getElementById("remitoTotal").textContent = money(totalRemito());
+  const d = lineaDescuento();
+  const monto = document.getElementById("remitoDescMonto");
+  if (monto) monto.textContent = d ? "−" + money(-d.precio) : "";
+  actualizarUtilidadPantalla();
+}
+
+// Agrega, junto al total del remito, el campo "Descuento contado %" (sin tocar index.html).
+function asegurarCampoDescuento() {
+  if (document.getElementById("remitoDescPct")) return;
+  const totalEl = document.getElementById("remitoTotal");
+  if (!totalEl || !totalEl.parentElement) return;
+  const bloque = document.createElement("div");
+  bloque.style.cssText = "display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:12px 0 4px;font-size:14px;";
+  bloque.innerHTML = `<label for="remitoDescPct">Descuento contado</label><input id="remitoDescPct" type="number" min="0" max="100" step="0.01" placeholder="%" style="width:80px;"><span>%</span><span id="remitoDescMonto" style="min-width:80px;text-align:right;color:#a33;"></span>`;
+  totalEl.parentElement.insertAdjacentElement("beforebegin", bloque);
+  document.getElementById("remitoDescPct").addEventListener("input", (e) => {
+    const v = Number(e.target.value);
+    descuentoPct = isFinite(v) && v > 0 ? Math.min(v, 100) : 0;
+    actualizarTotales();
+  });
+}
+
 function renderItems() {
   const body = document.getElementById("itemsBody");
   body.innerHTML = "";
@@ -487,9 +537,7 @@ function renderItems() {
       items[idx][field] = Number(inp.value) || 0;
       const subtotal = items[idx].cantidad * items[idx].precio;
       inp.closest("tr").querySelector(".row-subtotal").textContent = money(subtotal);
-      const total = items.reduce((s, it) => s + it.cantidad * it.precio, 0);
-      document.getElementById("remitoTotal").textContent = money(total);
-      actualizarUtilidadPantalla();
+      actualizarTotales();
     });
   });
 
@@ -509,9 +557,7 @@ function renderItems() {
     });
   });
 
-  const total = items.reduce((s, it) => s + it.cantidad * it.precio, 0);
-  document.getElementById("remitoTotal").textContent = money(total);
-  actualizarUtilidadPantalla();
+  actualizarTotales();
 }
 
 // Muestra u oculta la columna Costo (así no queda a la vista del cliente).
@@ -525,7 +571,7 @@ function actualizarUtilidadPantalla() {
   const el = document.getElementById("remitoUtilidad");
   if (!mostrarCostos || items.length === 0) { el.style.display = "none"; return; }
   el.style.display = "";
-  el.textContent = "Utilidad: " + money(utilidadItems(items));
+  el.textContent = "Utilidad: " + money(utilidadItems(itemsConDescuento()));
 }
 
 function actualizarBotonGuardar() {
@@ -552,7 +598,7 @@ async function guardarRemito() {
   }
 
   const fecha = document.getElementById("remitoFecha").value;
-  const total = items.reduce((s, it) => s + it.cantidad * it.precio, 0);
+  const total = totalRemito();
   const idAnterior = editandoRemitoId;
 
   const { data: remito, error: errRemito } = await sb
@@ -563,7 +609,7 @@ async function guardarRemito() {
 
   if (errRemito) { msg.textContent = "Error al guardar: " + errRemito.message; msg.className = "msg error"; return false; }
 
-  const filas = items.map((it) => ({
+  const filas = itemsConDescuento().map((it) => ({
     remito_id: remito.id,
     codigo: it.codigo || null,
     descripcion: it.descripcion,
@@ -601,7 +647,7 @@ async function guardarRemito() {
   document.getElementById("btnImprimirRemito").disabled = false;
   document.getElementById("btnDescargarRemito").disabled = false;
   document.getElementById("btnNuevoRemitoReset").classList.remove("hidden");
-  window._ultimoRemito = { cliente: clienteActual, fecha, items: items.map((it) => ({ ...it })), total };
+  window._ultimoRemito = { cliente: clienteActual, fecha, items: itemsConDescuento().map((it) => ({ ...it })), total };
   cargarClientes();
   return true;
 }
@@ -611,8 +657,8 @@ function estadoRemitoActual() {
   return {
     cliente: clienteActual,
     fecha: document.getElementById("remitoFecha").value,
-    items: items.map((it) => ({ ...it })),
-    total: items.reduce((s, it) => s + it.cantidad * it.precio, 0),
+    items: itemsConDescuento().map((it) => ({ ...it })),
+    total: totalRemito(),
   };
 }
 
@@ -802,6 +848,16 @@ async function editarRemito(remitoId) {
   seleccionarCliente(r.cliente);
   document.getElementById("remitoFecha").value = r.fecha;
   items = r.items;
+  descuentoPct = 0;
+  const lineaDesc = items.find(esLineaDescuento);
+  if (lineaDesc) {
+    items = items.filter((i) => !esLineaDescuento(i));
+    const m = /([\d.,]+)\s*%/.exec(lineaDesc.descripcion);
+    const base = items.reduce((sum, it) => sum + it.cantidad * it.precio, 0);
+    descuentoPct = m ? (Number(m[1].replace(",", ".")) || 0) : (base > 0 ? Math.round(-lineaDesc.precio / base * 10000) / 100 : 0);
+  }
+  const campoDesc = document.getElementById("remitoDescPct");
+  if (campoDesc) campoDesc.value = descuentoPct || "";
   setMostrarCostos(items.some((i) => i.costo != null));
   renderItems();
 
@@ -817,6 +873,9 @@ async function editarRemito(remitoId) {
 function resetNuevoRemito() {
   clienteActual = null;
   items = [];
+  descuentoPct = 0;
+  const campoDescReset = document.getElementById("remitoDescPct");
+  if (campoDescReset) campoDescReset.value = "";
   editandoRemitoId = null;
   setMostrarCostos(false);
   actualizarBotonGuardar();
@@ -855,6 +914,7 @@ async function calcularTopProductos(clienteId) {
   const conteo = {};
   remitos.forEach((r) => {
     (r.remito_items || []).forEach((it) => {
+      if (esLineaDescuento(it)) return;
       conteo[it.descripcion] = (conteo[it.descripcion] || 0) + Number(it.cantidad);
     });
   });
@@ -1287,6 +1347,7 @@ async function abrirFichaCliente(c) {
   const conteo = {};
   remitos.forEach((r) => {
     (r.remito_items || []).forEach((it) => {
+      if (esLineaDescuento(it)) return;
       const key = it.descripcion;
       conteo[key] = (conteo[key] || 0) + Number(it.cantidad);
     });
@@ -1357,6 +1418,7 @@ async function mostrarComprasGlobales() {
     (data || []).forEach((r) => {
       if ((r.clientes?.nombre || "").toLowerCase().includes("blodwen")) return;
       (r.remito_items || []).forEach((it) => {
+        if (esLineaDescuento(it)) return;
         conteo[it.descripcion] = (conteo[it.descripcion] || 0) + Number(it.cantidad);
       });
     });
@@ -1586,7 +1648,7 @@ async function cargarResumen() {
     else if (it.costo_estimado) estimados++;
     const m = mapaProv[claveProd(it.codigo, it.descripcion)];
     const pr = m && m.proveedor_id != null ? proveedores.find((x) => x.id === m.proveedor_id) : null;
-    const nombreProv = pr ? pr.nombre : "(sin proveedor)";
+    const nombreProv = esLineaDescuento(it) ? "Descuentos contado" : (pr ? pr.nombre : "(sin proveedor)");
     if (!porP[nombreProv]) porP[nombreProv] = { ventas: 0, utilidad: 0 };
     porP[nombreProv].ventas += (Number(it.cantidad) || 0) * (Number(it.precio_unitario) || 0);
     porP[nombreProv].utilidad += utilidadItems([it]);
@@ -1605,7 +1667,7 @@ async function cargarResumen() {
        <p style="margin:0 0 6px;font-size:12px;color:#777;">Según el proveedor asignado hoy a cada producto.</p>
        <table class="items-table">
          <thead><tr><th>Proveedor</th><th class="num">Ventas</th><th class="num">Utilidad</th><th class="num">% utilidad</th></tr></thead>
-         <tbody>${filasProv.map(([n, f]) => `<tr><td>${esc(n)}</td><td class="num">${money(f.ventas)}</td><td class="num">${money(f.utilidad)}</td><td class="num">${f.ventas ? (f.utilidad / f.ventas * 100).toFixed(1) + "%" : "—"}</td></tr>`).join("")}</tbody>
+         <tbody>${filasProv.map(([n, f]) => `<tr><td>${esc(n)}</td><td class="num">${money(f.ventas)}</td><td class="num">${money(f.utilidad)}</td><td class="num">${f.ventas > 0 ? (f.utilidad / f.ventas * 100).toFixed(1) + "%" : "—"}</td></tr>`).join("")}</tbody>
        </table>`
     : "";
 
