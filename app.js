@@ -5,8 +5,15 @@
 const sb = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY);
 
 // Utilidad estimada: el costo se toma como el precio de venta menos este porcentaje.
-// (Cuando haya costos reales por producto, se reemplaza.)
+// Solo se usa para las líneas que no tienen costo cargado.
 const MARGEN_ESTIMADO = 0.20;
+
+// Qué significa el % que se carga en cada proveedor:
+//   "utilidad" = la ganancia es ese % del precio de venta (costo = precio x (1 - %))
+//   "costo"    = el costo es ese % del precio de venta     (costo = precio x %)
+// Si preferís cargar el % de costo, cambiá "utilidad" por "costo" (una sola línea).
+const PCT_TIPO = "utilidad";
+
 // Utilidad de una lista de ítems: con costo cargado = (precio - costo) x cantidad; sin costo = estimada.
 const utilidadItems = (its) => (its || []).reduce((suma, it) => {
   const cant = Number(it.cantidad) || 0;
@@ -72,6 +79,8 @@ async function quitarProductoDeBusqueda(p) {
 }
 
 let productosManuales = []; // artículos cargados a mano, guardados en Supabase (tabla productos_manuales)
+let proveedores = [];       // [{id, nombre, pct}] (tabla proveedores)
+let mapaProv = {};          // clave de producto -> {proveedor_id, pct_propio} (tabla producto_proveedor)
 
 // Escapa texto para meterlo en innerHTML
 function esc(t) {
@@ -91,6 +100,7 @@ let mostrarCostos = false;   // columna Costo visible en el remito en edición
 // ===================================================================
 document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("remitoFecha").value = fechaHoyLocal();
+  setupProveedores(); // crea la pestaña Proveedores (antes de setupTabs para que quede conectada)
   setupTabs();
   setupNuevoRemito();
   setupClientes();
@@ -99,6 +109,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupResumen();
   cargarProductos();
   cargarProductosManuales();
+  cargarProveedores();
   cargarClientes();
 });
 
@@ -111,6 +122,7 @@ function setupTabs() {
       document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
       if (btn.dataset.tab === "historial") cargarHistorial();
       if (btn.dataset.tab === "resumen") cargarResumen();
+      if (btn.dataset.tab === "proveedores") renderProveedores();
     });
   });
 }
@@ -139,7 +151,8 @@ async function cargarCatalogoDistribuidora() {
     Object.entries(data.products || {}).forEach(([marcaId, lista]) => {
       const marca = marcas[marcaId];
       if (marca && marca.activo === false) return;
-      const busqueda = String((marca && marca.name) || marcaId).toLowerCase();
+      const nombreMarca = String((marca && marca.name) || marcaId);
+      const busqueda = nombreMarca.toLowerCase();
       (lista || []).forEach((p) => {
         if (p.activo === false) return;
         const codigo = String(p.art || p.id || "");
@@ -147,10 +160,10 @@ async function cargarCatalogoDistribuidora() {
         const unit = Number(p.unit) || 0;
         const caja = Number(p.caja) || 0;
         if (unit && caja && unit !== caja) {
-          out.push({ codigo, nombre: `${nombre} (unidad)`, precio: unit, busqueda });
-          out.push({ codigo, nombre: `${nombre} (${p.present || "caja"})`, precio: caja, busqueda });
+          out.push({ codigo, nombre: `${nombre} (unidad)`, precio: unit, busqueda, marca: nombreMarca });
+          out.push({ codigo, nombre: `${nombre} (${p.present || "caja"})`, precio: caja, busqueda, marca: nombreMarca });
         } else {
-          out.push({ codigo, nombre: p.present ? `${nombre} (${p.present})` : nombre, precio: unit || caja, busqueda });
+          out.push({ codigo, nombre: p.present ? `${nombre} (${p.present})` : nombre, precio: unit || caja, busqueda, marca: nombreMarca });
         }
       });
     });
@@ -379,7 +392,14 @@ function seleccionarCliente(c) {
   document.getElementById("btnVerTopCliente").classList.remove("hidden");
 }
 
+// Agrega un ítem al remito. Si el producto tiene proveedor (o % propio), el costo se calcula
+// ahora, sobre el precio de lista, y queda fijo en la línea: si después cambia el % del
+// proveedor, o si le cambiás el precio de venta a este cliente, el costo no se mueve.
 function agregarItem(item) {
+  if (item.costo == null) {
+    const c = costoAutomatico(item.codigo, item.descripcion, item.precio);
+    if (c != null) item.costo = c;
+  }
   items.push(item);
   renderItems();
 }
@@ -503,6 +523,8 @@ async function guardarRemito() {
     precio_unitario: it.precio,
     subtotal: it.cantidad * it.precio,
     ...(it.costo != null ? { costo_unitario: it.costo } : {}),
+    // Se conserva la marca de "costo estimado" de los remitos que se editan.
+    costo_estimado: it.costo != null && !!it.costoEstimado,
   }));
   const { error: errItems } = await sb.from("remito_items").insert(filas);
 
@@ -682,7 +704,7 @@ function descargarRemitoPDF(remito) {
 async function cargarRemitoCompleto(remitoId) {
   const { data, error } = await sb
     .from("remitos")
-    .select("id, fecha, total, cliente_id, clientes(id, nombre, direccion), remito_items(codigo, descripcion, cantidad, precio_unitario, costo_unitario)")
+    .select("id, fecha, total, cliente_id, clientes(id, nombre, direccion), remito_items(codigo, descripcion, cantidad, precio_unitario, costo_unitario, costo_estimado)")
     .eq("id", remitoId)
     .single();
   if (error) { alert("Error al cargar el remito: " + error.message); return null; }
@@ -701,6 +723,7 @@ async function cargarRemitoCompleto(remitoId) {
       cantidad: Number(it.cantidad),
       precio: Number(it.precio_unitario),
       costo: it.costo_unitario == null ? null : Number(it.costo_unitario),
+      costoEstimado: !!it.costo_estimado,
     })),
   };
 }
@@ -1439,6 +1462,17 @@ function poblarClientesResumen() {
   sel.value = actual;
 }
 
+// Crea (una sola vez) un bloque extra dentro de la pestaña Resumen.
+function asegurarDivResumen(id, ref, pos) {
+  let el = document.getElementById(id);
+  if (!el) {
+    el = document.createElement("div");
+    el.id = id;
+    ref.insertAdjacentElement(pos, el);
+  }
+  return el;
+}
+
 async function cargarResumen() {
   poblarClientesResumen();
   const desde = document.getElementById("resDesde").value;
@@ -1447,10 +1481,12 @@ async function cargarResumen() {
   const msg = document.getElementById("resumenMsg");
   const totales = document.getElementById("resumenTotales");
   const porCliente = document.getElementById("resumenPorCliente");
+  const avisos = asegurarDivResumen("resumenAvisos", totales, "afterend");
+  const porProv = asegurarDivResumen("resumenPorProveedor", porCliente, "afterend");
 
   if (desde && hasta && desde > hasta) {
     msg.textContent = "La fecha Desde es posterior a la fecha Hasta.";
-    totales.innerHTML = ""; porCliente.innerHTML = "";
+    totales.innerHTML = ""; porCliente.innerHTML = ""; avisos.innerHTML = ""; porProv.innerHTML = "";
     return;
   }
   msg.textContent = "Cargando...";
@@ -1460,7 +1496,7 @@ async function cargarResumen() {
   for (let ini = 0; ; ini += paso) {
     let q = sb
       .from("remitos")
-      .select("id, fecha, total, cliente_id, clientes(nombre), remito_items(cantidad, precio_unitario, costo_unitario)")
+      .select("id, fecha, total, cliente_id, clientes(nombre), remito_items(codigo, descripcion, cantidad, precio_unitario, costo_unitario, costo_estimado)")
       .order("id")
       .range(ini, ini + paso - 1);
     if (desde) q = q.gte("fecha", desde);
@@ -1494,6 +1530,37 @@ async function cargarResumen() {
     <div class="stat"><strong>${money(ventas - utilidad)}</strong><span>costo</span></div>
     <div class="stat"><strong>${money(utilidad)}</strong><span>utilidad</span></div>`;
 
+  // Precisión: cuántas líneas no tienen costo real + utilidad agrupada por proveedor
+  let sinCosto = 0, estimados = 0;
+  const porP = {};
+  validos.forEach((r) => (r.remito_items || []).forEach((it) => {
+    if (it.costo_unitario == null) sinCosto++;
+    else if (it.costo_estimado) estimados++;
+    const m = mapaProv[claveProd(it.codigo, it.descripcion)];
+    const pr = m && m.proveedor_id != null ? proveedores.find((x) => x.id === m.proveedor_id) : null;
+    const nombreProv = pr ? pr.nombre : "(sin proveedor)";
+    if (!porP[nombreProv]) porP[nombreProv] = { ventas: 0, utilidad: 0 };
+    porP[nombreProv].ventas += (Number(it.cantidad) || 0) * (Number(it.precio_unitario) || 0);
+    porP[nombreProv].utilidad += utilidadItems([it]);
+  }));
+
+  const partes = [];
+  if (sinCosto) partes.push(`${sinCosto} línea${sinCosto === 1 ? "" : "s"} sin costo cargado (se estima con ${Math.round(MARGEN_ESTIMADO * 100)}% de utilidad)`);
+  if (estimados) partes.push(`${estimados} línea${estimados === 1 ? "" : "s"} con costo estimado (remitos anteriores a los proveedores)`);
+  avisos.innerHTML = partes.length
+    ? `<p style="margin:8px 0;padding:6px 10px;background:#fff8e1;border-radius:6px;font-size:13px;">⚠ ${partes.join(" · ")}</p>`
+    : "";
+
+  const filasProv = Object.entries(porP).sort((a, b) => b[1].ventas - a[1].ventas);
+  porProv.innerHTML = validos.length && filasProv.length
+    ? `<h3>Por proveedor</h3>
+       <p style="margin:0 0 6px;font-size:12px;color:#777;">Según el proveedor asignado hoy a cada producto.</p>
+       <table class="items-table">
+         <thead><tr><th>Proveedor</th><th class="num">Ventas</th><th class="num">Utilidad</th><th class="num">% utilidad</th></tr></thead>
+         <tbody>${filasProv.map(([n, f]) => `<tr><td>${esc(n)}</td><td class="num">${money(f.ventas)}</td><td class="num">${money(f.utilidad)}</td><td class="num">${f.ventas ? (f.utilidad / f.ventas * 100).toFixed(1) + "%" : "—"}</td></tr>`).join("")}</tbody>
+       </table>`
+    : "";
+
   if (clienteId) { porCliente.innerHTML = ""; return; }
   const filas = Object.entries(porC).sort((a, b) => b[1].ventas - a[1].ventas);
   const celda = "padding:3px 6px;";
@@ -1524,4 +1591,345 @@ async function cargarResumen() {
       tr.querySelector(".res-caret").textContent = abierto ? "▸" : "▾";
     });
   });
+}
+
+// ===================================================================
+// PROVEEDORES: % por proveedor, asignación de productos y costo automático
+// ===================================================================
+// Clave con la que se identifica un producto: su código; si no tiene (artículos manuales), su nombre.
+const claveProd = (codigo, nombre) =>
+  String(codigo || "").trim()
+    ? "c:" + String(codigo).trim()
+    : "n:" + String(nombre || "").trim().toLowerCase();
+
+// Costo unitario a partir del precio de lista y el % (según PCT_TIPO).
+function costoDesdePct(precio, pct) {
+  const p = Number(precio) || 0;
+  const x = Number(pct);
+  if (!isFinite(x)) return null;
+  const c = PCT_TIPO === "costo" ? p * x / 100 : p * (1 - x / 100);
+  return Math.round(c * 100) / 100;
+}
+
+// % que le corresponde a un producto: el propio (caso especial) o, si no, el de su proveedor.
+function pctDeProducto(clave) {
+  const m = mapaProv[clave];
+  if (!m) return null;
+  if (m.pct_propio != null) return Number(m.pct_propio);
+  const pr = proveedores.find((x) => x.id === m.proveedor_id);
+  return pr ? Number(pr.pct) : null;
+}
+
+function costoAutomatico(codigo, nombre, precioLista) {
+  const pct = pctDeProducto(claveProd(codigo, nombre));
+  return pct == null ? null : costoDesdePct(precioLista, pct);
+}
+
+async function cargarProveedores() {
+  const { data, error } = await sb.from("proveedores").select("id, nombre, pct").order("nombre");
+  if (error) { console.error("No se pudieron cargar los proveedores:", error); return; }
+  proveedores = (data || []).map((p) => ({ id: p.id, nombre: p.nombre, pct: Number(p.pct) }));
+
+  const mapa = {};
+  for (let desde = 0; ; desde += 1000) {
+    const { data: filas, error: e2 } = await sb
+      .from("producto_proveedor")
+      .select("clave, proveedor_id, pct_propio")
+      .order("clave")
+      .range(desde, desde + 999);
+    if (e2) { console.error("No se pudo cargar la asignación de productos:", e2); break; }
+    (filas || []).forEach((f) => {
+      mapa[f.clave] = { proveedor_id: f.proveedor_id, pct_propio: f.pct_propio == null ? null : Number(f.pct_propio) };
+    });
+    if (!filas || filas.length < 1000) break;
+  }
+  mapaProv = mapa;
+  const tab = document.getElementById("tab-proveedores");
+  if (tab && tab.classList.contains("active")) renderProveedores();
+}
+
+const selProv = new Set(); // claves de los productos tildados en la pestaña Proveedores
+const MAX_FILAS_PROV = 150;
+
+function listaProductosUnicos() {
+  const vistos = new Map();
+  [...productosManuales, ...productos].forEach((p) => {
+    const codigo = p.manual ? "" : p.codigo;
+    const k = claveProd(codigo, p.nombre);
+    if (!vistos.has(k)) vistos.set(k, { clave: k, codigo, nombre: p.nombre, precio: p.precio, busqueda: p.busqueda || "", marca: p.marca || "" });
+    else if (!vistos.get(k).marca && p.marca) { const v = vistos.get(k); v.marca = p.marca; v.busqueda = p.busqueda || v.busqueda; }
+  });
+  return [...vistos.values()];
+}
+
+function productosFiltradosProv() {
+  const q = document.getElementById("provBuscar").value.trim().toLowerCase();
+  const tokens = q ? q.split(/\s+/) : [];
+  const f = document.getElementById("provFiltro").value; // "" = todos, "sin" = sin proveedor, o id de proveedor
+  const marca = document.getElementById("provMarca").value; // "" = todas las marcas
+  return listaProductosUnicos()
+    .filter((p) => {
+      const m = mapaProv[p.clave];
+      if (f === "sin" && m && m.proveedor_id != null) return false;
+      if (f && f !== "sin" && !(m && String(m.proveedor_id) === f)) return false;
+      if (marca && p.marca !== marca) return false;
+      if (!tokens.length) return true;
+      const texto = (p.codigo + " " + p.nombre + " " + p.busqueda).toLowerCase();
+      return tokens.every((t) => texto.includes(t));
+    })
+    .sort((a, b) => _cmp(a.nombre, b.nombre));
+}
+
+function setupProveedores() {
+  const nav = document.querySelector(".tabs");
+  const main = document.querySelector("main");
+  if (!nav || !main || document.getElementById("tab-proveedores")) return;
+
+  const btn = document.createElement("button");
+  btn.className = "tab-btn";
+  btn.dataset.tab = "proveedores";
+  btn.textContent = "Proveedores";
+  nav.appendChild(btn);
+
+  const etiquetaPct = PCT_TIPO === "costo" ? "% de costo sobre el precio de venta" : "% de utilidad sobre el precio de venta";
+  const sec = document.createElement("section");
+  sec.id = "tab-proveedores";
+  sec.className = "tab-panel";
+  sec.innerHTML = `
+    <div class="card">
+      <h2>Proveedores</h2>
+      <p class="hint">Cada proveedor tiene su ${etiquetaPct}. Al agregar un producto al remito, el costo se calcula con el % de su proveedor (o con el % propio del producto, si lo tiene) y queda guardado en el remito: si después cambiás un %, los remitos ya hechos no se modifican.</p>
+      <table class="items-table">
+        <thead><tr><th>Proveedor</th><th class="num">%</th><th class="num">Productos</th><th></th></tr></thead>
+        <tbody id="provLista"></tbody>
+      </table>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+        <input id="provNombre" type="text" placeholder="Nombre del proveedor" autocomplete="off" style="flex:1;min-width:160px;">
+        <input id="provPct" type="number" min="0" max="100" step="0.01" placeholder="%" style="width:90px;">
+        <button id="provAgregar" class="btn-primary" type="button">Agregar proveedor</button>
+      </div>
+      <p id="provMsg" class="msg"></p>
+    </div>
+    <div class="card">
+      <h2>Asignar proveedor a los productos</h2>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <select id="provMarca" title="Marca de pelsas-distribuidora"></select>
+        <input id="provBuscar" type="text" placeholder="Filtrar por código, nombre o marca..." autocomplete="off" style="flex:1;min-width:200px;">
+        <select id="provFiltro"></select>
+      </div>
+      <p id="provResumen" class="hint"></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+        <button id="provSelTodos" class="btn-secondary" type="button">Tildar todos los resultados</button>
+        <button id="provSelNada" class="btn-secondary" type="button">Destildar</button>
+        <strong id="provSelCant" style="font-size:13px;"></strong>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+        <select id="provAsignarA"></select>
+        <button id="provAsignar" class="btn-primary" type="button">Asignar a los tildados</button>
+        <button id="provQuitar" class="btn-secondary" type="button">Quitar proveedor</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+        <input id="provPctPropio" type="number" min="0" max="100" step="0.01" placeholder="% propio" style="width:100px;">
+        <button id="provAplicarPct" class="btn-secondary" type="button">Aplicar % propio a los tildados</button>
+        <button id="provQuitarPct" class="btn-secondary" type="button">Quitar % propio</button>
+      </div>
+      <p id="provMsg2" class="msg"></p>
+      <div style="overflow-x:auto;">
+        <table class="items-table">
+          <thead><tr><th></th><th>Código</th><th>Producto</th><th class="num">Precio</th><th>Proveedor</th><th class="num">% propio</th></tr></thead>
+          <tbody id="provProductos"></tbody>
+        </table>
+      </div>
+    </div>`;
+  main.appendChild(sec);
+
+  const msg = (id, texto, tipo) => {
+    const el = document.getElementById(id);
+    el.textContent = texto;
+    el.className = "msg" + (tipo ? " " + tipo : "");
+  };
+
+  // ---- Alta de proveedor ----
+  document.getElementById("provAgregar").addEventListener("click", async () => {
+    const nombre = document.getElementById("provNombre").value.trim();
+    const pct = Number(document.getElementById("provPct").value);
+    if (!nombre) { msg("provMsg", "Poné el nombre del proveedor.", "error"); return; }
+    if (document.getElementById("provPct").value === "" || !(pct >= 0 && pct <= 100)) { msg("provMsg", "El % tiene que estar entre 0 y 100.", "error"); return; }
+    const { data, error } = await sb.from("proveedores").insert({ nombre, pct }).select().single();
+    if (error) { msg("provMsg", "Error: " + error.message, "error"); return; }
+    proveedores.push({ id: data.id, nombre: data.nombre, pct: Number(data.pct) });
+    proveedores.sort((a, b) => _cmp(a.nombre, b.nombre));
+    document.getElementById("provNombre").value = "";
+    document.getElementById("provPct").value = "";
+    msg("provMsg", "Proveedor agregado.", "ok");
+    renderProveedores();
+  });
+
+  // ---- Editar / borrar proveedor (botones de cada fila) ----
+  document.getElementById("provLista").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    const id = Number(b.dataset.id);
+    const pr = proveedores.find((x) => x.id === id);
+    if (!pr) return;
+    if (b.dataset.act === "guardar") {
+      const tr = b.closest("tr");
+      const nombre = tr.querySelector(".pv-nombre").value.trim();
+      const pct = Number(tr.querySelector(".pv-pct").value);
+      if (!nombre || !(pct >= 0 && pct <= 100)) { msg("provMsg", "Revisá el nombre y que el % esté entre 0 y 100.", "error"); return; }
+      const { error } = await sb.from("proveedores").update({ nombre, pct }).eq("id", id);
+      if (error) { msg("provMsg", "Error: " + error.message, "error"); return; }
+      pr.nombre = nombre; pr.pct = pct;
+      proveedores.sort((a, b) => _cmp(a.nombre, b.nombre));
+      msg("provMsg", "Guardado. Los remitos nuevos usan el % nuevo; los ya hechos no cambian.", "ok");
+      renderProveedores();
+    }
+    if (b.dataset.act === "borrar") {
+      const n = Object.values(mapaProv).filter((m) => m.proveedor_id === id).length;
+      if (!confirm(`¿Borrar el proveedor "${pr.nombre}"?${n ? `\n\nSus ${n} producto${n === 1 ? "" : "s"} quedan sin proveedor.` : ""}`)) return;
+      const { error } = await sb.from("proveedores").delete().eq("id", id);
+      if (error) { msg("provMsg", "Error: " + error.message, "error"); return; }
+      proveedores = proveedores.filter((x) => x.id !== id);
+      Object.values(mapaProv).forEach((m) => { if (m.proveedor_id === id) m.proveedor_id = null; });
+      msg("provMsg", "Proveedor borrado.", "ok");
+      renderProveedores();
+    }
+  });
+
+  // ---- Filtros y selección ----
+  const repintar = () => renderProductosProv();
+  document.getElementById("provBuscar").addEventListener("input", repintar);
+  document.getElementById("provFiltro").addEventListener("change", repintar);
+  document.getElementById("provMarca").addEventListener("change", repintar);
+  document.getElementById("provSelTodos").addEventListener("click", () => {
+    productosFiltradosProv().forEach((p) => selProv.add(p.clave));
+    renderProductosProv();
+  });
+  document.getElementById("provSelNada").addEventListener("click", () => { selProv.clear(); renderProductosProv(); });
+  document.getElementById("provProductos").addEventListener("change", (e) => {
+    const chk = e.target.closest("input[data-clave]");
+    if (!chk) return;
+    if (chk.checked) selProv.add(chk.dataset.clave); else selProv.delete(chk.dataset.clave);
+    actualizarContadorSel();
+  });
+
+  // ---- Acciones sobre los tildados ----
+  const aplicar = async (campos, textoOk) => {
+    if (!selProv.size) { msg("provMsg2", "Tildá al menos un producto.", "error"); return; }
+    msg("provMsg2", "Guardando...", "");
+    const claves = [...selProv];
+    const err = await guardarAsignaciones(claves, campos);
+    if (err) { msg("provMsg2", "Error: " + err, "error"); return; }
+    selProv.clear();
+    msg("provMsg2", `${textoOk} (${claves.length} producto${claves.length === 1 ? "" : "s"}).`, "ok");
+    renderProveedores();
+  };
+  document.getElementById("provAsignar").addEventListener("click", () => {
+    const v = document.getElementById("provAsignarA").value;
+    if (!v) { msg("provMsg2", "Elegí un proveedor.", "error"); return; }
+    aplicar({ proveedor_id: Number(v) }, "Proveedor asignado");
+  });
+  document.getElementById("provQuitar").addEventListener("click", () => aplicar({ proveedor_id: null }, "Proveedor quitado"));
+  document.getElementById("provAplicarPct").addEventListener("click", () => {
+    const raw = document.getElementById("provPctPropio").value;
+    const pct = Number(raw);
+    if (raw === "" || !(pct >= 0 && pct <= 100)) { msg("provMsg2", "El % propio tiene que estar entre 0 y 100.", "error"); return; }
+    aplicar({ pct_propio: pct }, "% propio aplicado");
+  });
+  document.getElementById("provQuitarPct").addEventListener("click", () => aplicar({ pct_propio: null }, "% propio quitado"));
+}
+
+// Guarda (o actualiza) la asignación de varios productos a la vez, en tandas de 500.
+// Devuelve un texto de error, o null si salió bien.
+async function guardarAsignaciones(claves, campos) {
+  const porClave = new Map(listaProductosUnicos().map((p) => [p.clave, p]));
+  const filas = claves.map((k) => {
+    const p = porClave.get(k);
+    return { clave: k, codigo: p ? (p.codigo || null) : null, nombre: p ? p.nombre : null, ...campos };
+  });
+  for (let i = 0; i < filas.length; i += 500) {
+    const { error } = await sb.from("producto_proveedor").upsert(filas.slice(i, i + 500), { onConflict: "clave" });
+    if (error) return error.message;
+  }
+  claves.forEach((k) => {
+    mapaProv[k] = { proveedor_id: null, pct_propio: null, ...(mapaProv[k] || {}), ...campos };
+  });
+  return null;
+}
+
+function actualizarContadorSel() {
+  const el = document.getElementById("provSelCant");
+  if (el) el.textContent = selProv.size ? `${selProv.size} tildado${selProv.size === 1 ? "" : "s"}` : "";
+}
+
+function renderProveedores() {
+  const cuenta = {};
+  Object.values(mapaProv).forEach((m) => { if (m.proveedor_id != null) cuenta[m.proveedor_id] = (cuenta[m.proveedor_id] || 0) + 1; });
+
+  const lista = document.getElementById("provLista");
+  lista.innerHTML = proveedores.length
+    ? proveedores.map((p) => `<tr>
+        <td><input type="text" class="pv-nombre" value="${escapeAttr(p.nombre)}" style="width:100%;box-sizing:border-box;"></td>
+        <td class="num"><input type="number" class="pv-pct" min="0" max="100" step="0.01" value="${p.pct}" style="width:80px;"></td>
+        <td class="num">${cuenta[p.id] || 0}</td>
+        <td class="row-actions">
+          <button class="icon-btn" type="button" data-act="guardar" data-id="${p.id}">Guardar</button>
+          <button class="row-remove" type="button" data-act="borrar" data-id="${p.id}" title="Borrar proveedor">✕</button>
+        </td>
+      </tr>`).join("")
+    : `<tr><td colspan="4" class="empty-row">Todavía no cargaste proveedores</td></tr>`;
+
+  const opciones = proveedores.map((p) => `<option value="${p.id}">${esc(p.nombre)} (${p.pct}%)</option>`).join("");
+  const filtro = document.getElementById("provFiltro");
+  const filtroActual = filtro.value;
+  filtro.innerHTML = `<option value="">Todos los productos</option><option value="sin">Sin proveedor</option>` +
+    proveedores.map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join("");
+  filtro.value = [...filtro.options].some((o) => o.value === filtroActual) ? filtroActual : "";
+
+  const asignar = document.getElementById("provAsignarA");
+  const asignarActual = asignar.value;
+  asignar.innerHTML = `<option value="">Elegir proveedor...</option>` + opciones;
+  asignar.value = [...asignar.options].some((o) => o.value === asignarActual) ? asignarActual : "";
+
+  poblarMarcasProv();
+  renderProductosProv();
+}
+
+// Desplegable de marcas de pelsas-distribuidora, con la cantidad de productos de cada una.
+function poblarMarcasProv() {
+  const sel = document.getElementById("provMarca");
+  const actual = sel.value;
+  const cuenta = {};
+  listaProductosUnicos().forEach((p) => { if (p.marca) cuenta[p.marca] = (cuenta[p.marca] || 0) + 1; });
+  const marcas = Object.keys(cuenta).sort(_cmp);
+  sel.innerHTML = `<option value="">Todas las marcas</option>` +
+    marcas.map((m) => `<option value="${escapeAttr(m)}">${esc(m)} (${cuenta[m]})</option>`).join("");
+  sel.value = marcas.includes(actual) ? actual : "";
+}
+
+function renderProductosProv() {
+  const todos = listaProductosUnicos();
+  const sinProv = todos.filter((p) => { const m = mapaProv[p.clave]; return !(m && m.proveedor_id != null); }).length;
+  const filtrados = productosFiltradosProv();
+
+  document.getElementById("provResumen").textContent =
+    `${todos.length} productos en total · ${sinProv} sin proveedor · ${filtrados.length} en este filtro` +
+    (filtrados.length > MAX_FILAS_PROV ? ` (se muestran los primeros ${MAX_FILAS_PROV}; "Tildar todos los resultados" tilda los ${filtrados.length})` : "");
+
+  document.getElementById("provProductos").innerHTML = filtrados.length
+    ? filtrados.slice(0, MAX_FILAS_PROV).map((p) => {
+        const m = mapaProv[p.clave];
+        const pr = m && m.proveedor_id != null ? proveedores.find((x) => x.id === m.proveedor_id) : null;
+        return `<tr>
+          <td><input type="checkbox" data-clave="${escapeAttr(p.clave)}" ${selProv.has(p.clave) ? "checked" : ""}></td>
+          <td>${esc(p.codigo || "manual")}</td>
+          <td>${esc(p.nombre)}</td>
+          <td class="num">${money(p.precio)}</td>
+          <td>${pr ? esc(pr.nombre) : "—"}</td>
+          <td class="num">${m && m.pct_propio != null ? m.pct_propio + "%" : "—"}</td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="6" class="empty-row">No hay productos con ese filtro</td></tr>`;
+
+  actualizarContadorSel();
 }
