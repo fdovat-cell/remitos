@@ -421,12 +421,16 @@ function renderItems() {
     items.forEach((it, i) => {
       const subtotal = it.cantidad * it.precio;
       const tr = document.createElement("tr");
+      // Líneas de un proveedor sin % (Varios): aparece la caja de costo ahí mismo, resaltada hasta que se completa.
+      const costoEnLinea = (!mostrarCostos && esVarios(it))
+        ? `<input type="number" min="0" step="0.01" value="${it.costo ?? ""}" placeholder="Costo (proveedor sin %)" data-idx="${i}" data-field="costo" style="display:block;margin-top:4px;width:100%;box-sizing:border-box;${it.costo == null ? "background:#fff3cd;" : ""}" />`
+        : "";
       tr.innerHTML = `
         <td>${it.codigo || "—"}</td>
-        <td><input type="text" value="${escapeAttr(it.descripcion)}" data-idx="${i}" data-field="descripcion" class="desc-input" /></td>
+        <td><input type="text" value="${escapeAttr(it.descripcion)}" data-idx="${i}" data-field="descripcion" class="desc-input" />${costoEnLinea}</td>
         <td class="num"><input type="number" min="0" step="1" value="${it.cantidad}" data-idx="${i}" data-field="cantidad" /></td>
         <td class="num"><input type="number" min="0" step="0.01" value="${it.precio}" data-idx="${i}" data-field="precio" /></td>
-        ${mostrarCostos ? `<td class="num"><input type="number" min="0" step="0.01" value="${it.costo ?? ""}" placeholder="20%" data-idx="${i}" data-field="costo" /></td>` : ""}
+        ${mostrarCostos ? `<td class="num"><input type="number" min="0" step="0.01" value="${it.costo ?? ""}" placeholder="20%" data-idx="${i}" data-field="costo"${requiereCosto(it) ? ' style="background:#fff3cd;"' : ""} /></td>` : ""}
         <td class="num row-subtotal">${money(subtotal)}</td>
         <td><button class="row-remove" data-idx="${i}" title="Quitar">✕</button></td>
       `;
@@ -455,7 +459,9 @@ function renderItems() {
 
   body.querySelectorAll('input[data-field="costo"]').forEach((inp) => {
     inp.addEventListener("input", () => {
-      items[Number(inp.dataset.idx)].costo = inp.value === "" ? null : (Number(inp.value) || 0);
+      const it = items[Number(inp.dataset.idx)];
+      it.costo = inp.value === "" ? null : (Number(inp.value) || 0);
+      if (esVarios(it)) inp.style.background = it.costo == null ? "#fff3cd" : "";
       actualizarUtilidadPantalla();
     });
   });
@@ -502,6 +508,12 @@ async function guardarRemito() {
 
   if (!clienteActual) { msg.textContent = "Elegí o creá un cliente."; msg.className = "msg error"; return false; }
   if (items.length === 0) { msg.textContent = "Agregá al menos un producto."; msg.className = "msg error"; return false; }
+  const faltanCostos = items.filter(requiereCosto).length;
+  if (faltanCostos && !confirm(`Hay ${faltanCostos} línea${faltanCostos === 1 ? "" : "s"} de un proveedor sin % que no tiene${faltanCostos === 1 ? "" : "n"} costo cargado.\n\nSi guardás así, la utilidad de ${faltanCostos === 1 ? "esa línea" : "esas líneas"} se estima con el ${Math.round(MARGEN_ESTIMADO * 100)}%.\n\n¿Guardar igual?`)) {
+    msg.textContent = "Completá el costo de las líneas resaltadas.";
+    msg.className = "msg error";
+    return false;
+  }
 
   const fecha = document.getElementById("remitoFecha").value;
   const total = items.reduce((s, it) => s + it.cantidad * it.precio, 0);
@@ -1617,8 +1629,17 @@ function pctDeProducto(clave) {
   if (!m) return null;
   if (m.pct_propio != null) return Number(m.pct_propio);
   const pr = proveedores.find((x) => x.id === m.proveedor_id);
-  return pr ? Number(pr.pct) : null;
+  return pr && pr.pct != null ? Number(pr.pct) : null;
 }
+
+// Proveedor sin % (ej. "Varios"): el costo se pone a mano en cada remito.
+function esVarios(it) {
+  const m = mapaProv[claveProd(it.codigo, it.descripcion)];
+  if (!m || m.pct_propio != null || m.proveedor_id == null) return false;
+  const pr = proveedores.find((x) => x.id === m.proveedor_id);
+  return !!pr && pr.pct == null;
+}
+const requiereCosto = (it) => esVarios(it) && (it.costo == null || it.costo === "");
 
 function costoAutomatico(codigo, nombre, precioLista) {
   const pct = pctDeProducto(claveProd(codigo, nombre));
@@ -1628,7 +1649,7 @@ function costoAutomatico(codigo, nombre, precioLista) {
 async function cargarProveedores() {
   const { data, error } = await sb.from("proveedores").select("id, nombre, pct").order("nombre");
   if (error) { console.error("No se pudieron cargar los proveedores:", error); return; }
-  proveedores = (data || []).map((p) => ({ id: p.id, nombre: p.nombre, pct: Number(p.pct) }));
+  proveedores = (data || []).map((p) => ({ id: p.id, nombre: p.nombre, pct: p.pct == null ? null : Number(p.pct) }));
 
   const mapa = {};
   for (let desde = 0; ; desde += 1000) {
@@ -1698,7 +1719,7 @@ function setupProveedores() {
   sec.innerHTML = `
     <div class="card">
       <h2>Proveedores</h2>
-      <p class="hint">Cada proveedor tiene su ${etiquetaPct}. Al agregar un producto al remito, el costo se calcula con el % de su proveedor (o con el % propio del producto, si lo tiene) y queda guardado en el remito: si después cambiás un %, los remitos ya hechos no se modifican.</p>
+      <p class="hint">Cada proveedor tiene su ${etiquetaPct}. Al agregar un producto al remito, el costo se calcula con el % de su proveedor (o con el % propio del producto, si lo tiene) y queda guardado en el remito: si después cambiás un %, los remitos ya hechos no se modifican. Si dejás el % vacío (por ejemplo en un proveedor "Varios"), el costo se pone a mano en cada remito.</p>
       <table class="items-table">
         <thead><tr><th>Proveedor</th><th class="num">%</th><th class="num">Productos</th><th></th></tr></thead>
         <tbody id="provLista"></tbody>
@@ -1752,12 +1773,13 @@ function setupProveedores() {
   // ---- Alta de proveedor ----
   document.getElementById("provAgregar").addEventListener("click", async () => {
     const nombre = document.getElementById("provNombre").value.trim();
-    const pct = Number(document.getElementById("provPct").value);
+    const pctRaw = document.getElementById("provPct").value.trim();
+    const pct = pctRaw === "" ? null : Number(pctRaw);
     if (!nombre) { msg("provMsg", "Poné el nombre del proveedor.", "error"); return; }
-    if (document.getElementById("provPct").value === "" || !(pct >= 0 && pct <= 100)) { msg("provMsg", "El % tiene que estar entre 0 y 100.", "error"); return; }
+    if (pct != null && !(pct >= 0 && pct <= 100)) { msg("provMsg", "El % tiene que estar entre 0 y 100 (o vacío si el costo va a mano).", "error"); return; }
     const { data, error } = await sb.from("proveedores").insert({ nombre, pct }).select().single();
     if (error) { msg("provMsg", "Error: " + error.message, "error"); return; }
-    proveedores.push({ id: data.id, nombre: data.nombre, pct: Number(data.pct) });
+    proveedores.push({ id: data.id, nombre: data.nombre, pct: data.pct == null ? null : Number(data.pct) });
     proveedores.sort((a, b) => _cmp(a.nombre, b.nombre));
     document.getElementById("provNombre").value = "";
     document.getElementById("provPct").value = "";
@@ -1775,8 +1797,9 @@ function setupProveedores() {
     if (b.dataset.act === "guardar") {
       const tr = b.closest("tr");
       const nombre = tr.querySelector(".pv-nombre").value.trim();
-      const pct = Number(tr.querySelector(".pv-pct").value);
-      if (!nombre || !(pct >= 0 && pct <= 100)) { msg("provMsg", "Revisá el nombre y que el % esté entre 0 y 100.", "error"); return; }
+      const pctRaw = tr.querySelector(".pv-pct").value.trim();
+      const pct = pctRaw === "" ? null : Number(pctRaw);
+      if (!nombre || (pct != null && !(pct >= 0 && pct <= 100))) { msg("provMsg", "Revisá el nombre y que el % esté entre 0 y 100 (o vacío si el costo va a mano).", "error"); return; }
       const { error } = await sb.from("proveedores").update({ nombre, pct }).eq("id", id);
       if (error) { msg("provMsg", "Error: " + error.message, "error"); return; }
       pr.nombre = nombre; pr.pct = pct;
@@ -1870,7 +1893,7 @@ function renderProveedores() {
   lista.innerHTML = proveedores.length
     ? proveedores.map((p) => `<tr>
         <td><input type="text" class="pv-nombre" value="${escapeAttr(p.nombre)}" style="width:100%;box-sizing:border-box;"></td>
-        <td class="num"><input type="number" class="pv-pct" min="0" max="100" step="0.01" value="${p.pct}" style="width:80px;"></td>
+        <td class="num"><input type="number" class="pv-pct" min="0" max="100" step="0.01" value="${p.pct ?? ""}" placeholder="a mano" style="width:80px;"></td>
         <td class="num">${cuenta[p.id] || 0}</td>
         <td class="row-actions">
           <button class="icon-btn" type="button" data-act="guardar" data-id="${p.id}">Guardar</button>
@@ -1879,7 +1902,7 @@ function renderProveedores() {
       </tr>`).join("")
     : `<tr><td colspan="4" class="empty-row">Todavía no cargaste proveedores</td></tr>`;
 
-  const opciones = proveedores.map((p) => `<option value="${p.id}">${esc(p.nombre)} (${p.pct}%)</option>`).join("");
+  const opciones = proveedores.map((p) => `<option value="${p.id}">${esc(p.nombre)} (${p.pct == null ? "costo a mano" : p.pct + "%"})</option>`).join("");
   const filtro = document.getElementById("provFiltro");
   const filtroActual = filtro.value;
   filtro.innerHTML = `<option value="">Todos los productos</option><option value="sin">Sin proveedor</option>` +
