@@ -186,7 +186,7 @@ async function cargarProductos() {
 async function cargarProductosManuales() {
   const { data, error } = await sb
     .from("productos_manuales")
-    .select("id, codigo, descripcion, precio")
+    .select("id, codigo, descripcion, precio, costo")
     .order("descripcion");
   if (error) { console.error("No se pudieron cargar los artículos manuales:", error); return; }
   productosManuales = (data || []).map((p) => ({
@@ -194,30 +194,35 @@ async function cargarProductosManuales() {
     codigo: String(p.codigo || ""),
     nombre: p.descripcion,
     precio: Number(p.precio) || 0,
+    costo: p.costo == null ? null : Number(p.costo),
     manual: true,
   }));
 }
 
 // Guarda un artículo manual para futuros remitos. Si ya existe uno con el mismo
 // nombre, solo actualiza su precio. Devuelve un texto de error, o null si salió bien.
-async function guardarProductoManual(descripcion, precio) {
+async function guardarProductoManual(descripcion, precio, codigo = "", costo = null) {
   const existente = productosManuales.find(
     (p) => p.nombre.trim().toLowerCase() === descripcion.trim().toLowerCase()
   );
   if (existente) {
-    if (existente.precio === precio) return null;
-    const { error } = await sb.from("productos_manuales").update({ precio }).eq("id", existente.id);
+    const cambios = {};
+    if (existente.precio !== precio) cambios.precio = precio;
+    if (codigo && codigo !== existente.codigo) cambios.codigo = codigo;
+    if (costo != null && costo !== existente.costo) cambios.costo = costo;
+    if (!Object.keys(cambios).length) return null;
+    const { error } = await sb.from("productos_manuales").update(cambios).eq("id", existente.id);
     if (error) return error.message;
-    existente.precio = precio;
+    Object.assign(existente, cambios);
     return null;
   }
   const { data, error } = await sb
     .from("productos_manuales")
-    .insert({ codigo: "", descripcion: descripcion.trim(), precio })
+    .insert({ codigo: codigo || "", descripcion: descripcion.trim(), precio, costo })
     .select()
     .single();
   if (error) return error.message;
-  productosManuales.push({ id: data.id, codigo: "", nombre: data.descripcion, precio: Number(data.precio) || 0, manual: true });
+  productosManuales.push({ id: data.id, codigo: String(data.codigo || ""), nombre: data.descripcion, precio: Number(data.precio) || 0, costo: data.costo == null ? null : Number(data.costo), manual: true });
   productosManuales.sort((a, b) => a.nombre.localeCompare(b.nombre));
   return null;
 }
@@ -307,14 +312,14 @@ function setupNuevoRemito() {
     matches.forEach((p) => {
       const div = document.createElement("div");
       div.className = "dropdown-item";
-      div.innerHTML = `<span>${p.nombre} <span class="item-code">${p.manual ? "manual" : p.codigo}</span></span><span class="item-right"><span class="item-price">${money(p.precio)}</span><button type="button" class="item-del" title="${p.manual ? "Eliminar este artículo guardado" : "Ocultar este artículo de la búsqueda"}">✕</button></span>`;
+      div.innerHTML = `<span>${p.nombre} <span class="item-code">${p.codigo || (p.manual ? "manual" : "")}</span></span><span class="item-right"><span class="item-price">${money(p.precio)}</span><button type="button" class="item-del" title="${p.manual ? "Eliminar este artículo guardado" : "Ocultar este artículo de la búsqueda"}">✕</button></span>`;
       div.querySelector(".item-del").addEventListener("click", async (ev) => {
         ev.stopPropagation();
         await quitarProductoDeBusqueda(p);
         prodInput.dispatchEvent(new Event("input"));
       });
       div.addEventListener("click", () => {
-        agregarItem({ codigo: p.manual ? "" : p.codigo, descripcion: p.nombre, cantidad: 1, precio: p.precio });
+        agregarItem({ codigo: p.codigo, descripcion: p.nombre, cantidad: 1, precio: p.precio, costo: p.manual && p.costo != null ? p.costo : null });
         prodInput.value = "";
         prodResultados.innerHTML = "";
         prodInput.focus();
@@ -339,7 +344,12 @@ function setupNuevoRemito() {
   });
 
   // ---- Ítem manual ----
+  asegurarCampoCodigoManual();
   document.getElementById("btnItemManual").addEventListener("click", () => {
+    const campoCodigo = document.getElementById("itemManualCodigo");
+    if (campoCodigo) campoCodigo.value = "";
+    const campoCosto = document.getElementById("itemManualCosto");
+    if (campoCosto) campoCosto.value = "";
     document.getElementById("itemManualDescripcion").value = "";
     document.getElementById("itemManualCantidad").value = 1;
     document.getElementById("itemManualPrecio").value = 0;
@@ -352,13 +362,21 @@ function setupNuevoRemito() {
     const descripcion = document.getElementById("itemManualDescripcion").value.trim();
     const cantidad = Number(document.getElementById("itemManualCantidad").value) || 0;
     const precio = Number(document.getElementById("itemManualPrecio").value) || 0;
+    const codigo = (document.getElementById("itemManualCodigo")?.value || "").trim();
     if (!descripcion || cantidad <= 0) return;
-    agregarItem({ codigo: "", descripcion, cantidad, precio });
+    const costoTxt = (document.getElementById("itemManualCosto")?.value || "").trim();
+    let costo = costoTxt !== "" && isFinite(Number(costoTxt)) && Number(costoTxt) >= 0 ? Number(costoTxt) : null;
+    if (costo == null) {
+      // Si el artículo ya estaba guardado con costo, se usa ese.
+      const guardado = productosManuales.find((p) => p.nombre.trim().toLowerCase() === descripcion.toLowerCase());
+      if (guardado && guardado.costo != null) costo = guardado.costo;
+    }
+    agregarItem({ codigo, descripcion, cantidad, precio, costo });
     document.getElementById("modalItem").classList.add("hidden");
     document.getElementById("productoBuscar").focus();
 
     // Queda guardado para los próximos remitos.
-    const errGuardar = await guardarProductoManual(descripcion, precio);
+    const errGuardar = await guardarProductoManual(descripcion, precio, codigo, costo);
     if (errGuardar) {
       const msg = document.getElementById("nuevoRemitoMsg");
       msg.textContent = "Se agregó al remito, pero no se pudo guardar para futuros remitos: " + errGuardar;
@@ -380,6 +398,24 @@ function setupNuevoRemito() {
     resetNuevoRemito();
     document.getElementById("btnNuevoRemitoReset").classList.add("hidden");
   });
+}
+
+// Agrega al modal de ítem manual los campos opcionales "Nº de artículo" (antes de la descripción)
+// y "Costo unitario" (después del precio). Se crean desde acá, sin tocar index.html.
+function asegurarCampoCodigoManual() {
+  const crear = (idInput, etiqueta, tipo, refId, pos) => {
+    if (document.getElementById(idInput)) return;
+    const base = document.getElementById(refId);
+    if (!base) return;
+    const ref = base.closest("label, .field") || base;
+    const bloque = document.createElement("div");
+    if (ref.classList && ref.classList.contains("field")) bloque.className = "field";
+    bloque.style.marginBottom = "8px";
+    bloque.innerHTML = `<label for="${idInput}" style="display:block;margin-bottom:4px;">${etiqueta}</label><input id="${idInput}" type="${tipo}" ${tipo === "number" ? 'min="0" step="0.01"' : ""} autocomplete="off" style="width:100%;box-sizing:border-box;">`;
+    ref.insertAdjacentElement(pos, bloque);
+  };
+  crear("itemManualCodigo", "Nº de artículo (opcional)", "text", "itemManualDescripcion", "beforebegin");
+  crear("itemManualCosto", "Costo unitario (opcional)", "number", "itemManualPrecio", "afterend");
 }
 
 function seleccionarCliente(c) {
@@ -1675,7 +1711,7 @@ const MAX_FILAS_PROV = 150;
 function listaProductosUnicos() {
   const vistos = new Map();
   [...productosManuales, ...productos].forEach((p) => {
-    const codigo = p.manual ? "" : p.codigo;
+    const codigo = p.codigo;
     const k = claveProd(codigo, p.nombre);
     if (!vistos.has(k)) vistos.set(k, { clave: k, codigo, nombre: p.nombre, precio: p.precio, busqueda: p.busqueda || "", marca: p.marca || "" });
     else if (!vistos.get(k).marca && p.marca) { const v = vistos.get(k); v.marca = p.marca; v.busqueda = p.busqueda || v.busqueda; }
@@ -1730,6 +1766,21 @@ function setupProveedores() {
         <button id="provAgregar" class="btn-primary" type="button">Agregar proveedor</button>
       </div>
       <p id="provMsg" class="msg"></p>
+    </div>
+    <div class="card">
+      <h2>Cargar producto nuevo</h2>
+      <p class="hint">Para productos que no están en el catálogo (por ejemplo textiles): se guardan con su precio de venta y su costo fijos y quedan disponibles en la búsqueda de los remitos. Si cargás uno con el mismo nombre, se actualizan sus valores.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="nuevoProdCodigo" type="text" placeholder="Nº de artículo (opcional)" autocomplete="off" style="width:190px;">
+        <input id="nuevoProdNombre" type="text" placeholder="Nombre del producto" autocomplete="off" style="flex:1;min-width:200px;">
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+        <input id="nuevoProdPrecio" type="number" min="0" step="0.01" placeholder="Precio de venta" style="width:150px;">
+        <input id="nuevoProdCosto" type="number" min="0" step="0.01" placeholder="Costo" style="width:150px;">
+        <select id="nuevoProdProv"></select>
+        <button id="nuevoProdGuardar" class="btn-primary" type="button">Guardar producto</button>
+      </div>
+      <p id="nuevoProdMsg" class="msg"></p>
     </div>
     <div class="card">
       <h2>Asignar proveedor a los productos</h2>
@@ -1817,6 +1868,32 @@ function setupProveedores() {
       msg("provMsg", "Proveedor borrado.", "ok");
       renderProveedores();
     }
+  });
+
+  // ---- Producto nuevo (artículo manual con costo y venta fijos) ----
+  document.getElementById("nuevoProdGuardar").addEventListener("click", async () => {
+    const codigo = document.getElementById("nuevoProdCodigo").value.trim();
+    const nombre = document.getElementById("nuevoProdNombre").value.trim();
+    const precioTxt = document.getElementById("nuevoProdPrecio").value.trim();
+    const costoTxt = document.getElementById("nuevoProdCosto").value.trim();
+    const provId = document.getElementById("nuevoProdProv").value;
+    const precio = Number(precioTxt);
+    const costo = costoTxt === "" ? null : Number(costoTxt);
+    if (!nombre) { msg("nuevoProdMsg", "Poné el nombre del producto.", "error"); return; }
+    if (precioTxt === "" || !(precio >= 0)) { msg("nuevoProdMsg", "Poné el precio de venta.", "error"); return; }
+    if (costo != null && !(costo >= 0)) { msg("nuevoProdMsg", "El costo tiene que ser un número válido.", "error"); return; }
+    msg("nuevoProdMsg", "Guardando...", "");
+    const err = await guardarProductoManual(nombre, precio, codigo, costo);
+    if (err) { msg("nuevoProdMsg", "Error: " + err, "error"); return; }
+    if (provId) {
+      const p = productosManuales.find((x) => x.nombre.trim().toLowerCase() === nombre.toLowerCase());
+      const err2 = await guardarAsignaciones([claveProd(p ? p.codigo : codigo, nombre)], { proveedor_id: Number(provId) });
+      if (err2) { msg("nuevoProdMsg", "El producto se guardó, pero no se pudo asignar el proveedor: " + err2, "error"); renderProveedores(); return; }
+    }
+    ["nuevoProdCodigo", "nuevoProdNombre", "nuevoProdPrecio", "nuevoProdCosto"].forEach((id) => { document.getElementById(id).value = ""; });
+    msg("nuevoProdMsg", "Producto guardado.", "ok");
+    renderProveedores();
+    document.getElementById("nuevoProdNombre").focus();
   });
 
   // ---- Filtros y selección ----
@@ -1913,6 +1990,11 @@ function renderProveedores() {
   const asignarActual = asignar.value;
   asignar.innerHTML = `<option value="">Elegir proveedor...</option>` + opciones;
   asignar.value = [...asignar.options].some((o) => o.value === asignarActual) ? asignarActual : "";
+
+  const nuevoSel = document.getElementById("nuevoProdProv");
+  const nuevoActual = nuevoSel.value;
+  nuevoSel.innerHTML = `<option value="">Sin proveedor</option>` + opciones;
+  nuevoSel.value = [...nuevoSel.options].some((o) => o.value === nuevoActual) ? nuevoActual : "";
 
   poblarMarcasProv();
   renderProductosProv();
