@@ -89,6 +89,12 @@ function esc(t) {
   return String(t ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 }
 
+// Tipo de persona (columna "tipo" de la tabla clientes): "cliente" (por defecto) o "proveedor".
+const esProveedor = (c) => !!c && c.tipo === "proveedor";
+const etiquetaProveedor = (c, texto = "Proveedor") => esProveedor(c)
+  ? ` <span style="display:inline-block;margin-left:4px;padding:1px 8px;border-radius:999px;background:#fff3cd;color:#7a5b00;font-size:11px;font-weight:normal;vertical-align:middle;">${texto}</span>`
+  : "";
+
 let clienteActual = null;  // {id, nombre, direccion, ...}
 let items = [];            // items del remito en edición
 let clientesCache = [];
@@ -248,7 +254,7 @@ function setupNuevoRemito() {
     const qSeguro = q.replace(/[,()*%]/g, " ").trim();
     const { data, error } = await sb
       .from("clientes")
-      .select("id, nombre, direccion")
+      .select("id, nombre, direccion, tipo")
       .or(`nombre.ilike.%${qSeguro}%,direccion.ilike.%${qSeguro}%`)
       .order("nombre")
       .limit(8);
@@ -257,7 +263,7 @@ function setupNuevoRemito() {
     data.forEach((c) => {
       const div = document.createElement("div");
       div.className = "dropdown-item";
-      div.innerHTML = `<span><strong>${esc(c.nombre)}</strong><br><small class="dir-sub">${esc(c.direccion || "sin dirección")}</small></span>`;
+      div.innerHTML = `<span><strong>${esc(c.nombre)}</strong>${etiquetaProveedor(c)}<br><small class="dir-sub">${esc(c.direccion || "sin dirección")}</small></span>`;
       div.addEventListener("click", () => seleccionarCliente(c));
       clienteResultados.appendChild(div);
     });
@@ -431,7 +437,7 @@ function seleccionarCliente(c) {
   document.getElementById("clienteBuscar").value = "";
   document.getElementById("clienteBuscar").classList.add("hidden");
   document.getElementById("clienteResultados").innerHTML = "";
-  document.getElementById("clienteSeleccionadoNombre").innerHTML = `<strong>${esc(c.nombre)}</strong>${c.direccion ? ` <small class="dir-sub">· ${esc(c.direccion)}</small>` : ""}`;
+  document.getElementById("clienteSeleccionadoNombre").innerHTML = `<strong>${esc(c.nombre)}</strong>${c.direccion ? ` <small class="dir-sub">· ${esc(c.direccion)}</small>` : ""}${etiquetaProveedor(c, "Compra a proveedor")}`;
   document.getElementById("clienteSeleccionado").classList.remove("hidden");
   document.getElementById("btnVerTopCliente").classList.remove("hidden");
 }
@@ -801,7 +807,7 @@ function descargarRemitoPDF(remito) {
 async function cargarRemitoCompleto(remitoId) {
   const { data, error } = await sb
     .from("remitos")
-    .select("id, fecha, total, cliente_id, clientes(id, nombre, direccion), remito_items(codigo, descripcion, cantidad, precio_unitario, costo_unitario, costo_estimado)")
+    .select("id, fecha, total, cliente_id, clientes(id, nombre, direccion, tipo), remito_items(codigo, descripcion, cantidad, precio_unitario, costo_unitario, costo_estimado)")
     .eq("id", remitoId)
     .single();
   if (error) { alert("Error al cargar el remito: " + error.message); return null; }
@@ -811,6 +817,7 @@ async function cargarRemitoCompleto(remitoId) {
       id: data.cliente_id,
       nombre: data.clientes?.nombre || "—",
       direccion: data.clientes?.direccion || "",
+      tipo: data.clientes?.tipo || "cliente",
     },
     fecha: data.fecha,
     total: data.total,
@@ -949,12 +956,27 @@ function diasDesde(fechaStr) {
 // ===================================================================
 // MODAL CLIENTE (nuevo / editar)
 // ===================================================================
+// Agrega al modal de cliente el selector Cliente / Proveedor (se crea desde acá, sin tocar index.html).
+function asegurarCampoTipoCliente() {
+  if (document.getElementById("modalTipo")) return;
+  const base = document.getElementById("modalNombre");
+  if (!base) return;
+  const ref = base.closest("label, .field") || base;
+  const bloque = document.createElement("div");
+  if (ref.classList && ref.classList.contains("field")) bloque.className = "field";
+  bloque.style.marginBottom = "8px";
+  bloque.innerHTML = `<label for="modalTipo" style="display:block;margin-bottom:4px;">Tipo</label><select id="modalTipo" style="width:100%;box-sizing:border-box;"><option value="cliente">Cliente</option><option value="proveedor">Proveedor (compras)</option></select>`;
+  ref.insertAdjacentElement("afterend", bloque);
+}
+
 function abrirModalCliente(clienteExistente) {
   document.getElementById("modalClienteTitulo").textContent = clienteExistente ? "Editar cliente" : "Nuevo cliente";
   document.getElementById("modalNombre").value = clienteExistente?.nombre || "";
   document.getElementById("modalTelefono").value = clienteExistente?.telefono || "";
   document.getElementById("modalDireccion").value = clienteExistente?.direccion || "";
   document.getElementById("modalNotas").value = clienteExistente?.notas || "";
+  asegurarCampoTipoCliente();
+  document.getElementById("modalTipo").value = esProveedor(clienteExistente) ? "proveedor" : "cliente";
   document.getElementById("modalClienteMsg").textContent = "";
   document.getElementById("modalCliente").dataset.editId = clienteExistente?.id || "";
   document.getElementById("modalCliente").classList.remove("hidden");
@@ -970,15 +992,16 @@ function setupModalCliente() {
     const telefono = document.getElementById("modalTelefono").value.trim();
     const direccion = document.getElementById("modalDireccion").value.trim();
     const notas = document.getElementById("modalNotas").value.trim();
+    const tipo = (document.getElementById("modalTipo") || {}).value === "proveedor" ? "proveedor" : "cliente";
     const msg = document.getElementById("modalClienteMsg");
     if (!nombre) { msg.textContent = "El nombre es obligatorio."; msg.className = "msg error"; return; }
 
     const editId = document.getElementById("modalCliente").dataset.editId;
     let resultado;
     if (editId) {
-      resultado = await sb.from("clientes").update({ nombre, telefono, direccion, notas }).eq("id", editId).select().single();
+      resultado = await sb.from("clientes").update({ nombre, telefono, direccion, notas, tipo }).eq("id", editId).select().single();
     } else {
-      resultado = await sb.from("clientes").insert({ nombre, telefono, direccion, notas }).select().single();
+      resultado = await sb.from("clientes").insert({ nombre, telefono, direccion, notas, tipo }).select().single();
     }
     if (resultado.error) { msg.textContent = "Error: " + resultado.error.message; msg.className = "msg error"; return; }
 
@@ -1315,7 +1338,7 @@ function renderClientesLista() {
         ? `hace ${dias} día${dias === 1 ? "" : "s"}`
         : "sin compras";
       if (document.getElementById("listaOrden").value === "compra") sub = `${money(c._totalComprado)} comprado · ${sub}`;
-      li.innerHTML = `<div class="cliente-li-nombre">#${c.numero ?? "—"} ${esc(c.nombre)}</div><div class="cliente-li-dir">${esc(c.direccion || "sin dirección")}</div><div class="cliente-li-sub">${sub}</div>`;
+      li.innerHTML = `<div class="cliente-li-nombre">#${c.numero ?? "—"} ${esc(c.nombre)}${etiquetaProveedor(c)}</div><div class="cliente-li-dir">${esc(c.direccion || "sin dirección")}</div><div class="cliente-li-sub">${sub}</div>`;
       if (clienteFichaActual && clienteFichaActual.id === c.id) li.classList.add("active");
       li.addEventListener("click", () => abrirFichaCliente(c));
       lista.appendChild(li);
@@ -1328,7 +1351,7 @@ async function abrirFichaCliente(c) {
   document.getElementById("clienteFichaVacio").classList.add("hidden");
   document.getElementById("clienteFicha").classList.remove("hidden");
 
-  document.getElementById("fichaNombre").textContent = `#${c.numero ?? "—"} ${c.nombre}`;
+  document.getElementById("fichaNombre").textContent = `#${c.numero ?? "—"} ${c.nombre}${esProveedor(c) ? " · Proveedor" : ""}`;
   document.getElementById("fichaTelefono").textContent = c.telefono || "—";
   document.getElementById("fichaDireccion").textContent = c.direccion || "—";
   document.getElementById("fichaNotas").textContent = c.notas || "—";
@@ -1399,9 +1422,9 @@ function setupHistorial() {
 }
 
 // Compras globales: todos los productos de todos los remitos, de mayor a menor cantidad.
-// Se excluye a Blodwen (figura como cliente pero es un proveedor).
+// Se excluye a los proveedores (personas con tipo "proveedor").
 async function mostrarComprasGlobales() {
-  document.getElementById("modalTopTitulo").textContent = "Compras globales (sin Blodwen)";
+  document.getElementById("modalTopTitulo").textContent = "Compras globales (sin proveedores)";
   const tbody = document.querySelector("#modalTopTabla tbody");
   tbody.innerHTML = `<tr><td colspan="2" class="empty-row">Cargando...</td></tr>`;
   document.getElementById("modalTop").classList.remove("hidden");
@@ -1411,7 +1434,7 @@ async function mostrarComprasGlobales() {
   for (let desde = 0; ; desde += paso) {
     const { data, error } = await sb
       .from("remitos")
-      .select("id, clientes(nombre), remito_items(descripcion, cantidad)")
+      .select("id, clientes(nombre, tipo), remito_items(descripcion, cantidad)")
       .order("id")
       .range(desde, desde + paso - 1);
     if (error) {
@@ -1419,7 +1442,7 @@ async function mostrarComprasGlobales() {
       return;
     }
     (data || []).forEach((r) => {
-      if ((r.clientes?.nombre || "").toLowerCase().includes("blodwen")) return;
+      if (esProveedor(r.clientes)) return;
       (r.remito_items || []).forEach((it) => {
         if (esLineaDescuento(it)) return;
         conteo[it.descripcion] = (conteo[it.descripcion] || 0) + Number(it.cantidad);
@@ -1609,7 +1632,7 @@ async function cargarResumen() {
   for (let ini = 0; ; ini += paso) {
     let q = sb
       .from("remitos")
-      .select("id, fecha, total, cliente_id, clientes(nombre), remito_items(codigo, descripcion, cantidad, precio_unitario, costo_unitario, costo_estimado)")
+      .select("id, fecha, total, cliente_id, clientes(nombre, tipo), remito_items(codigo, descripcion, cantidad, precio_unitario, costo_unitario, costo_estimado)")
       .order("id")
       .range(ini, ini + paso - 1);
     if (desde) q = q.gte("fecha", desde);
@@ -1621,8 +1644,8 @@ async function cargarResumen() {
     if (!data || data.length < paso) break;
   }
 
-  // En "Todos" se excluye a Blodwen (es proveedor). Si se elige un cliente puntual, se muestra tal cual.
-  const validos = clienteId ? remitos : remitos.filter((r) => !(r.clientes?.nombre || "").toLowerCase().includes("blodwen"));
+  // En "Todos" se excluye a los proveedores. Si se elige una persona puntual, se muestra tal cual.
+  const validos = clienteId ? remitos : remitos.filter((r) => !esProveedor(r.clientes));
 
   let ventas = 0, utilidad = 0;
   const porC = {};
@@ -1770,6 +1793,20 @@ async function cargarProveedores() {
   if (tab && tab.classList.contains("active")) renderProveedores();
 }
 
+// Deja una persona tipo "proveedor" en la tabla clientes: si ya existe una con ese nombre la marca,
+// y si no, la crea. Devuelve un texto de error, o null si salió bien.
+async function asegurarPersonaProveedor(nombre) {
+  const patron = nombre.replace(/[\\%_]/g, "\\$&");
+  const { data: ex, error: e1 } = await sb.from("clientes").select("id").ilike("nombre", patron).limit(1);
+  if (e1) return e1.message;
+  const r = ex && ex.length
+    ? await sb.from("clientes").update({ tipo: "proveedor" }).eq("id", ex[0].id)
+    : await sb.from("clientes").insert({ nombre, telefono: "", direccion: "", notas: "", tipo: "proveedor" });
+  if (r.error) return r.error.message;
+  await cargarClientes();
+  return null;
+}
+
 const selProv = new Set(); // claves de los productos tildados en la pestaña Proveedores
 const MAX_FILAS_PROV = 150;
 let provVista = "";        // qué se está viendo: "" = todos, "sin" = sin proveedor, o el id de un proveedor
@@ -1839,6 +1876,7 @@ function setupProveedores() {
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
         <input id="provNombre" type="text" placeholder="Nombre del proveedor" autocomplete="off" style="flex:1;min-width:160px;">
         <input id="provPct" type="number" min="0" max="100" step="0.01" placeholder="%" style="width:90px;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:14px;"><input id="provComoPersona" type="checkbox" checked> Le hago remitos de compra</label>
         <button id="provAgregar" class="btn-primary" type="button">Agregar proveedor</button>
       </div>
       <p id="provMsg" class="msg"></p>
@@ -1920,7 +1958,14 @@ function setupProveedores() {
     proveedores.sort((a, b) => _cmp(a.nombre, b.nombre));
     document.getElementById("provNombre").value = "";
     document.getElementById("provPct").value = "";
-    msg("provMsg", "Proveedor agregado.", "ok");
+    let aviso = "Proveedor agregado.";
+    let tipoAviso = "ok";
+    if (document.getElementById("provComoPersona").checked) {
+      const errP = await asegurarPersonaProveedor(nombre);
+      if (errP) { aviso += " Pero no se pudo dejarlo como proveedor en Clientes: " + errP; tipoAviso = "error"; }
+      else aviso += " También quedó en Clientes como proveedor.";
+    }
+    msg("provMsg", aviso, tipoAviso);
     renderProveedores();
   });
 
