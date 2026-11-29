@@ -306,7 +306,10 @@ function setupNuevoRemito() {
       return s;
     };
     const ocultos = new Set(leerOcultos());
+    // Si un artículo del catálogo fue editado (hay uno manual con su mismo código), se muestra solo el editado.
+    const codigosEditados = new Set(productosManuales.map((p) => String(p.codigo || "").trim()).filter(Boolean));
     const matches = [...productosManuales, ...productos]
+      .filter((p) => p.manual || !codigosEditados.has(String(p.codigo || "").trim()))
       .map((p) => ({ p, s: puntaje(p) }))
       .filter((x) => x.s >= 0 && !ocultos.has(claveProducto(x.p)))
       .sort((a, b) => b.s - a.s)
@@ -1771,6 +1774,9 @@ const selProv = new Set(); // claves de los productos tildados en la pestaña Pr
 const MAX_FILAS_PROV = 150;
 let provVista = "";        // qué se está viendo: "" = todos, "sin" = sin proveedor, o el id de un proveedor
 let provVisibles = [];     // productos que se ven ahora (para contar los tildados)
+let provMarcaBtn = null;   // marca elegida con los botones al ver un proveedor: null = ninguna todavía, "" = todas, MARCA_SIN = sin marca, o el nombre
+const MARCA_SIN = "__sin__";
+const viendoProveedor = () => !!provVista && provVista !== "sin";
 
 function listaProductosUnicos() {
   const vistos = new Map();
@@ -1789,10 +1795,13 @@ const tieneProveedor = (clave) => { const m = mapaProv[clave]; return !!(m && m.
 function productosFiltradosProv() {
   const q = document.getElementById("provBuscar").value.trim().toLowerCase();
   const tokens = q ? q.split(/\s+/) : [];
-  const marca = document.getElementById("provMarca").value; // "" = todas las marcas
+  const porProv = viendoProveedor();
+  if (porProv && provMarcaBtn === null) return []; // con un proveedor elegido, los productos aparecen al clickear una marca
+  const marca = porProv ? provMarcaBtn : document.getElementById("provMarca").value; // "" = todas las marcas
   return listaProductosUnicos()
     .filter((p) => {
-      if (marca && p.marca !== marca) return false;
+      if (marca === MARCA_SIN) { if (p.marca) return false; }
+      else if (marca && p.marca !== marca) return false;
       if (tokens.length) {
         const texto = (p.codigo + " " + p.nombre + " " + p.busqueda).toLowerCase();
         if (!tokens.every((t) => texto.includes(t))) return false;
@@ -1856,8 +1865,9 @@ function setupProveedores() {
         <p id="nuevoProdMsg" class="msg"></p>
       </div>
 
-      <p class="hint" style="margin-top:14px;">Elegí qué productos ver, tildalos y asignales un proveedor.</p>
+      <p class="hint" style="margin-top:14px;">Elegí qué productos ver, tildalos y asignales un proveedor. Clic en un producto para editarlo.</p>
       <div id="provChips" style="display:flex;flex-wrap:wrap;"></div>
+      <div id="provMarcasBtns" style="display:flex;flex-wrap:wrap;margin-bottom:4px;"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 10px;">
         <select id="provMarca" title="Marca de pelsas-distribuidora" style="width:auto;min-width:200px;"></select>
         <input id="provBuscar" type="text" placeholder="Buscar por código o nombre..." autocomplete="off" style="flex:1;min-width:200px;">
@@ -1870,7 +1880,7 @@ function setupProveedores() {
       <p id="provMsg2" class="msg"></p>
       <div style="overflow-x:auto;">
         <table class="items-table">
-          <thead><tr><th></th><th>Código</th><th>Producto</th><th class="num">Precio</th><th>Proveedor</th><th class="num">% propio</th></tr></thead>
+          <thead><tr><th></th><th>Código</th><th>Producto</th><th class="num">Precio</th><th class="num">Costo</th><th>Proveedor</th><th class="num">% propio</th></tr></thead>
           <tbody id="provProductos"></tbody>
         </table>
       </div>
@@ -1984,6 +1994,16 @@ function setupProveedores() {
     const b = e.target.closest("[data-vista]");
     if (!b) return;
     provVista = b.dataset.vista;
+    provMarcaBtn = null;
+    selProv.clear();
+    msg("provMsg2", "", "");
+    renderChips();
+    renderProductosProv();
+  });
+  document.getElementById("provMarcasBtns").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-marca]");
+    if (!b) return;
+    provMarcaBtn = b.dataset.marca;
     selProv.clear();
     msg("provMsg2", "", "");
     renderChips();
@@ -2030,6 +2050,134 @@ function setupProveedores() {
     aplicar({ pct_propio: pct }, "% propio aplicado");
   });
   document.getElementById("provQuitarPct").addEventListener("click", () => aplicar({ pct_propio: null }, "% propio quitado"));
+
+  // ---- Ficha de producto: clic en una fila para editar todos sus datos ----
+  const ficha = document.createElement("div");
+  ficha.id = "provFicha";
+  ficha.style.cssText = "display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:1000;align-items:center;justify-content:center;padding:16px;";
+  const lbl = "display:block;margin:10px 0 4px;font-size:14px;";
+  const inp = "width:100%;box-sizing:border-box;";
+  ficha.innerHTML = `
+    <div style="background:#fff;border-radius:10px;padding:18px;width:100%;max-width:460px;max-height:90vh;overflow:auto;box-shadow:0 8px 30px rgba(0,0,0,.25);">
+      <h2 style="margin:0 0 4px;">Editar producto</h2>
+      <p id="fichaInfo" class="hint" style="margin:0 0 6px;"></p>
+      <label for="fichaCodigo" style="${lbl}">Nº de artículo</label>
+      <input id="fichaCodigo" type="text" autocomplete="off" style="${inp}">
+      <label for="fichaNombre" style="${lbl}">Nombre</label>
+      <input id="fichaNombre" type="text" autocomplete="off" style="${inp}">
+      <div style="display:flex;gap:10px;">
+        <div style="flex:1;"><label for="fichaPrecio" style="${lbl}">Precio de venta</label><input id="fichaPrecio" type="number" min="0" step="0.01" style="${inp}"></div>
+        <div style="flex:1;"><label for="fichaCosto" style="${lbl}">Costo</label><input id="fichaCosto" type="number" min="0" step="0.01" style="${inp}"></div>
+      </div>
+      <label for="fichaProv" style="${lbl}">Proveedor</label>
+      <select id="fichaProv" style="${inp}"></select>
+      <label for="fichaPct" style="${lbl}">% propio (opcional, reemplaza el % del proveedor)</label>
+      <input id="fichaPct" type="number" min="0" max="100" step="0.01" style="${inp}">
+      <p id="fichaMsg" class="msg"></p>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;">
+        <button id="fichaCancelar" class="btn-secondary" type="button">Cancelar</button>
+        <button id="fichaGuardar" class="btn-primary" type="button">Guardar</button>
+      </div>
+    </div>`;
+  document.body.appendChild(ficha);
+
+  let fichaClave = null;
+  const cerrarFicha = () => { ficha.style.display = "none"; fichaClave = null; };
+  const abrirFicha = (clave) => {
+    const p = listaProductosUnicos().find((x) => x.clave === clave);
+    if (!p) return;
+    const mp = productosManuales.find((x) => claveProd(x.codigo, x.nombre) === clave) || null;
+    const enCatalogo = productos.some((x) => claveProd(x.codigo, x.nombre) === clave);
+    const m = mapaProv[clave] || null;
+    const auto = costoAutomatico(p.codigo, p.nombre, p.precio);
+    fichaClave = clave;
+    document.getElementById("fichaInfo").textContent =
+      (p.marca ? `Marca: ${p.marca} · ` : "") +
+      (enCatalogo ? "Del catálogo: al guardar, tu versión reemplaza a la del catálogo en la búsqueda de remitos." : "Producto manual.");
+    const cod = document.getElementById("fichaCodigo");
+    const nom = document.getElementById("fichaNombre");
+    cod.value = p.codigo || "";
+    cod.disabled = enCatalogo;                           // el código une al producto con su marca y su proveedor
+    nom.value = p.nombre || "";
+    nom.disabled = enCatalogo && clave.startsWith("n:"); // sin código, el nombre es su identificación
+    document.getElementById("fichaPrecio").value = p.precio ?? "";
+    const costoEl = document.getElementById("fichaCosto");
+    costoEl.value = mp && mp.costo != null ? mp.costo : "";
+    costoEl.placeholder = auto != null ? `Automático: ${money(auto)}` : "A mano en cada remito";
+    document.getElementById("fichaProv").innerHTML = `<option value="">Sin proveedor</option>` +
+      proveedores.map((x) => `<option value="${x.id}">${esc(x.nombre)}</option>`).join("");
+    document.getElementById("fichaProv").value = m && m.proveedor_id != null ? String(m.proveedor_id) : "";
+    document.getElementById("fichaPct").value = m && m.pct_propio != null ? m.pct_propio : "";
+    msg("fichaMsg", "", "");
+    ficha.style.display = "flex";
+    nom.disabled ? cod.focus() : nom.focus();
+  };
+
+  document.getElementById("provProductos").addEventListener("click", (e) => {
+    if (e.target.closest("td.chk") || e.target.closest("input")) return;
+    const tr = e.target.closest("tr[data-ficha]");
+    if (tr) abrirFicha(tr.dataset.ficha);
+  });
+  document.getElementById("fichaCancelar").addEventListener("click", cerrarFicha);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && ficha.style.display !== "none") cerrarFicha(); });
+
+  document.getElementById("fichaGuardar").addEventListener("click", async () => {
+    const clave = fichaClave;
+    if (!clave) return;
+    const fmsg = (t, tipo) => msg("fichaMsg", t, tipo);
+    const p = listaProductosUnicos().find((x) => x.clave === clave);
+    if (!p) { fmsg("No se encontró el producto.", "error"); return; }
+
+    const codigo = document.getElementById("fichaCodigo").value.trim();
+    const nombre = document.getElementById("fichaNombre").value.trim();
+    const precioTxt = document.getElementById("fichaPrecio").value.trim();
+    const costoTxt = document.getElementById("fichaCosto").value.trim();
+    const pctTxt = document.getElementById("fichaPct").value.trim();
+    const provVal = document.getElementById("fichaProv").value;
+    const precio = Number(precioTxt);
+    const costo = costoTxt === "" ? null : Number(costoTxt);
+    const pct = pctTxt === "" ? null : Number(pctTxt);
+    const provId = provVal ? Number(provVal) : null;
+
+    if (!nombre) { fmsg("Poné el nombre del producto.", "error"); return; }
+    if (precioTxt === "" || !(precio >= 0)) { fmsg("Poné un precio de venta válido.", "error"); return; }
+    if (costo != null && !(costo >= 0)) { fmsg("El costo tiene que ser un número válido.", "error"); return; }
+    if (pct != null && !(pct >= 0 && pct <= 100)) { fmsg("El % propio tiene que estar entre 0 y 100.", "error"); return; }
+
+    const nuevaClave = claveProd(codigo, nombre);
+    if (nuevaClave !== clave && listaProductosUnicos().some((x) => x.clave === nuevaClave)) {
+      fmsg("Ya existe otro producto con ese código o nombre.", "error"); return;
+    }
+
+    fmsg("Guardando...", "");
+    const mp = productosManuales.find((x) => claveProd(x.codigo, x.nombre) === clave);
+    if (mp) {
+      const { error } = await sb.from("productos_manuales").update({ codigo, descripcion: nombre, precio, costo }).eq("id", mp.id);
+      if (error) { fmsg("Error: " + error.message, "error"); return; }
+      Object.assign(mp, { codigo, nombre, precio, costo });
+    } else if (nombre !== p.nombre || precio !== Number(p.precio) || costo != null) {
+      // Producto del catálogo con cambios: se guarda una versión propia con el mismo código
+      const { data, error } = await sb.from("productos_manuales").insert({ codigo, descripcion: nombre, precio, costo }).select().single();
+      if (error) { fmsg("Error: " + error.message, "error"); return; }
+      productosManuales.push({ id: data.id, codigo: String(data.codigo || ""), nombre: data.descripcion, precio: Number(data.precio) || 0, costo: data.costo == null ? null : Number(data.costo), manual: true });
+    }
+    productosManuales.sort((a, b) => a.nombre.localeCompare(b.nombre));
+
+    const viejo = mapaProv[clave];
+    if (provId != null || pct != null || viejo) {
+      const err = await guardarAsignaciones([nuevaClave], { proveedor_id: provId, pct_propio: pct });
+      if (err) { fmsg("El producto se guardó, pero no la asignación: " + err, "error"); renderProveedores(); return; }
+      if (nuevaClave !== clave && viejo) {
+        const { error } = await sb.from("producto_proveedor").delete().eq("clave", clave);
+        if (!error) delete mapaProv[clave];
+      }
+    }
+    if (nuevaClave !== clave && selProv.delete(clave)) selProv.add(nuevaClave);
+
+    cerrarFicha();
+    renderProveedores();
+    msg("provMsg2", "Producto guardado.", "ok");
+  });
 }
 
 // Guarda (o actualiza) la asignación de varios productos a la vez, en tandas de 500.
@@ -2109,6 +2257,7 @@ function renderChips() {
     if (m && m.proveedor_id != null) cuenta[m.proveedor_id] = (cuenta[m.proveedor_id] || 0) + 1; else sin++;
   });
   if (provVista && provVista !== "sin" && !proveedores.some((p) => String(p.id) === String(provVista))) provVista = "";
+  if (!viendoProveedor()) provMarcaBtn = null;
   const chip = (vista, texto, n) => {
     const activo = String(provVista) === String(vista);
     const estilo = "padding:7px 14px;margin:0 8px 8px 0;border-radius:999px;font-size:14px;cursor:pointer;border:1px solid " +
@@ -2119,6 +2268,33 @@ function renderChips() {
     chip("", "Todos", todos.length) +
     chip("sin", "Sin proveedor", sin) +
     proveedores.map((p) => chip(String(p.id), p.nombre, cuenta[p.id] || 0)).join("");
+
+  // Marcas del proveedor elegido (reemplazan al desplegable de marcas mientras se ve un proveedor)
+  const contMarcas = document.getElementById("provMarcasBtns");
+  const selMarca = document.getElementById("provMarca");
+  if (!viendoProveedor()) { contMarcas.innerHTML = ""; selMarca.style.display = ""; return; }
+  selMarca.style.display = "none";
+  const grupos = {};
+  todos.forEach((p) => {
+    const m = mapaProv[p.clave];
+    if (m && String(m.proveedor_id) === String(provVista)) { const k = p.marca || MARCA_SIN; grupos[k] = (grupos[k] || 0) + 1; }
+  });
+  const marcasProv = Object.keys(grupos).filter((k) => k !== MARCA_SIN).sort(_cmp);
+  if (grupos[MARCA_SIN]) marcasProv.push(MARCA_SIN);
+  if (provMarcaBtn !== null && provMarcaBtn !== "" && !grupos[provMarcaBtn]) provMarcaBtn = null;
+  if (provMarcaBtn === null && marcasProv.length <= 1) provMarcaBtn = ""; // una sola marca (o ninguna): se ven los productos directo
+  const totalProv = marcasProv.reduce((s, k) => s + grupos[k], 0);
+  const botonMarca = (valor, texto, n) => {
+    const activo = provMarcaBtn === valor;
+    const estilo = "padding:5px 12px;margin:0 8px 8px 0;border-radius:999px;font-size:13px;cursor:pointer;border:1px solid " +
+      (activo ? "#1f4d42;background:#e9f1ed;color:#1f4d42;font-weight:bold;" : "#c4d0ca;background:#fff;color:#222;");
+    return `<button type="button" data-marca="${escapeAttr(valor)}" style="${estilo}">${esc(texto)} <strong>${n}</strong></button>`;
+  };
+  contMarcas.innerHTML = marcasProv.length > 1
+    ? `<span class="hint" style="margin:0 10px 8px 0;align-self:center;">Marcas:</span>` +
+      botonMarca("", "Todas", totalProv) +
+      marcasProv.map((k) => botonMarca(k, k === MARCA_SIN ? "Sin marca" : k, grupos[k])).join("")
+    : "";
 }
 
 // Desplegable de marcas de pelsas-distribuidora, con la cantidad de productos de cada una.
@@ -2138,25 +2314,31 @@ function renderProductosProv() {
   provVisibles = filtrados;
 
   const n = filtrados.length;
-  document.getElementById("provResumen").textContent =
+  const esperando = viendoProveedor() && provMarcaBtn === null;
+  document.getElementById("provResumen").textContent = esperando ? "Elegí una marca para ver sus productos." :
     `${n} producto${n === 1 ? "" : "s"} en esta vista` +
     (n > MAX_FILAS_PROV ? ` · se muestran los primeros ${MAX_FILAS_PROV} ("Tildar todos" tilda los ${n})` : "");
 
-  const vacio = provVista === "sin" ? "No quedan productos sin proveedor con este filtro" : "No hay productos con este filtro";
+  const vacio = esperando ? "Elegí una marca arriba para ver sus productos"
+    : provVista === "sin" ? "No quedan productos sin proveedor con este filtro" : "No hay productos con este filtro";
+  const manualPorClave = new Map(productosManuales.map((x) => [claveProd(x.codigo, x.nombre), x]));
   document.getElementById("provProductos").innerHTML = n
     ? filtrados.slice(0, MAX_FILAS_PROV).map((p) => {
         const m = mapaProv[p.clave];
         const pr = m && m.proveedor_id != null ? proveedores.find((x) => x.id === m.proveedor_id) : null;
-        return `<tr>
-          <td><input type="checkbox" data-clave="${escapeAttr(p.clave)}" ${selProv.has(p.clave) ? "checked" : ""}></td>
+        const mp = manualPorClave.get(p.clave);
+        const costo = mp && mp.costo != null ? mp.costo : costoAutomatico(p.codigo, p.nombre, p.precio);
+        return `<tr data-ficha="${escapeAttr(p.clave)}" style="cursor:pointer;" title="Clic para editar">
+          <td class="chk"><input type="checkbox" data-clave="${escapeAttr(p.clave)}" ${selProv.has(p.clave) ? "checked" : ""}></td>
           <td>${esc(p.codigo || "manual")}</td>
           <td>${esc(p.nombre)}</td>
           <td class="num">${money(p.precio)}</td>
+          <td class="num">${costo != null ? money(costo) : "—"}</td>
           <td>${pr ? esc(pr.nombre) : "—"}</td>
           <td class="num">${m && m.pct_propio != null ? m.pct_propio + "%" : "—"}</td>
         </tr>`;
       }).join("")
-    : `<tr><td colspan="6" class="empty-row">${vacio}</td></tr>`;
+    : `<tr><td colspan="7" class="empty-row">${vacio}</td></tr>`;
 
   actualizarContadorSel();
 }
