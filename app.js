@@ -1846,6 +1846,7 @@ function setupProveedores() {
     </div>
     <div class="card">
       <h2>Asignar proveedor a los productos</h2>
+      <p class="hint">1) Elegí qué productos ver con los tres primeros cuadros (marca, texto, proveedor). 2) Tildalos. 3) En "Asignar a:" elegí el proveedor y tocá "Asignar a los tildados".</p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <select id="provMarca" title="Marca de pelsas-distribuidora"></select>
         <input id="provBuscar" type="text" placeholder="Filtrar por código, nombre o marca..." autocomplete="off" style="flex:1;min-width:200px;">
@@ -2044,13 +2045,14 @@ function renderProveedores() {
   const opciones = proveedores.map((p) => `<option value="${p.id}">${esc(p.nombre)} (${p.pct == null ? "costo a mano" : p.pct + "%"})</option>`).join("");
   const filtro = document.getElementById("provFiltro");
   const filtroActual = filtro.value;
-  filtro.innerHTML = `<option value="">Todos los productos</option><option value="sin">Sin proveedor</option>` +
-    proveedores.map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join("");
+  filtro.innerHTML = `<option value="">Mostrar: todos los productos</option><option value="sin">Mostrar: solo los que no tienen proveedor</option>` +
+    proveedores.map((p) => `<option value="${p.id}">Mostrar: productos de ${esc(p.nombre)}</option>`).join("");
   filtro.value = [...filtro.options].some((o) => o.value === filtroActual) ? filtroActual : "";
 
   const asignar = document.getElementById("provAsignarA");
   const asignarActual = asignar.value;
-  asignar.innerHTML = `<option value="">Elegir proveedor...</option>` + opciones;
+  asignar.innerHTML = `<option value="">Asignar a: elegir proveedor...</option>` +
+    proveedores.map((p) => `<option value="${p.id}">Asignar a: ${esc(p.nombre)} (${p.pct == null ? "costo a mano" : p.pct + "%"})</option>`).join("");
   asignar.value = [...asignar.options].some((o) => o.value === asignarActual) ? asignarActual : "";
 
   const nuevoSel = document.getElementById("nuevoProdProv");
@@ -2069,7 +2071,7 @@ function poblarMarcasProv() {
   const cuenta = {};
   listaProductosUnicos().forEach((p) => { if (p.marca) cuenta[p.marca] = (cuenta[p.marca] || 0) + 1; });
   const marcas = Object.keys(cuenta).sort(_cmp);
-  sel.innerHTML = `<option value="">Todas las marcas</option>` +
+  sel.innerHTML = `<option value="">Mostrar: todas las marcas</option>` +
     marcas.map((m) => `<option value="${escapeAttr(m)}">${esc(m)} (${cuenta[m]})</option>`).join("");
   sel.value = marcas.includes(actual) ? actual : "";
 }
