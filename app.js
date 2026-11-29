@@ -1769,6 +1769,8 @@ async function cargarProveedores() {
 
 const selProv = new Set(); // claves de los productos tildados en la pestaña Proveedores
 const MAX_FILAS_PROV = 150;
+let provVista = "";        // qué se está viendo: "" = todos, "sin" = sin proveedor, o el id de un proveedor
+let provVisibles = [];     // productos que se ven ahora (para contar los tildados)
 
 function listaProductosUnicos() {
   const vistos = new Map();
@@ -1781,20 +1783,23 @@ function listaProductosUnicos() {
   return [...vistos.values()];
 }
 
+const tieneProveedor = (clave) => { const m = mapaProv[clave]; return !!(m && m.proveedor_id != null); };
+
+// Productos que pasan los tres filtros: vista (botones), marca y texto.
 function productosFiltradosProv() {
   const q = document.getElementById("provBuscar").value.trim().toLowerCase();
   const tokens = q ? q.split(/\s+/) : [];
-  const f = document.getElementById("provFiltro").value; // "" = todos, "sin" = sin proveedor, o id de proveedor
   const marca = document.getElementById("provMarca").value; // "" = todas las marcas
   return listaProductosUnicos()
     .filter((p) => {
-      const m = mapaProv[p.clave];
-      if (f === "sin" && m && m.proveedor_id != null) return false;
-      if (f && f !== "sin" && !(m && String(m.proveedor_id) === f)) return false;
       if (marca && p.marca !== marca) return false;
-      if (!tokens.length) return true;
-      const texto = (p.codigo + " " + p.nombre + " " + p.busqueda).toLowerCase();
-      return tokens.every((t) => texto.includes(t));
+      if (tokens.length) {
+        const texto = (p.codigo + " " + p.nombre + " " + p.busqueda).toLowerCase();
+        if (!tokens.every((t) => texto.includes(t))) return false;
+      }
+      if (provVista === "sin") return !tieneProveedor(p.clave);
+      if (provVista) { const m = mapaProv[p.clave]; return !!(m && String(m.proveedor_id) === String(provVista)); }
+      return true;
     })
     .sort((a, b) => _cmp(a.nombre, b.nombre));
 }
@@ -1829,44 +1834,38 @@ function setupProveedores() {
       </div>
       <p id="provMsg" class="msg"></p>
     </div>
+
     <div class="card">
-      <h2>Cargar producto nuevo</h2>
-      <p class="hint">Para productos que no están en el catálogo (por ejemplo textiles): se guardan con su precio de venta y su costo fijos y quedan disponibles en la búsqueda de los remitos. Si cargás uno con el mismo nombre, se actualizan sus valores.</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <input id="nuevoProdCodigo" type="text" placeholder="Nº de artículo (opcional)" autocomplete="off" style="width:190px;">
-        <input id="nuevoProdNombre" type="text" placeholder="Nombre del producto" autocomplete="off" style="flex:1;min-width:200px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h2 style="margin:0;">Productos</h2>
+        <button id="provNuevoToggle" class="btn-secondary" type="button">+ Producto nuevo</button>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
-        <input id="nuevoProdPrecio" type="number" min="0" step="0.01" placeholder="Precio de venta" style="width:150px;">
-        <input id="nuevoProdCosto" type="number" min="0" step="0.01" placeholder="Costo" style="width:150px;">
-        <select id="nuevoProdProv"></select>
-        <button id="nuevoProdGuardar" class="btn-primary" type="button">Guardar producto</button>
+
+      <div id="provNuevoForm" style="display:none;margin-top:12px;padding:12px;background:#f7f7f4;border-radius:8px;">
+        <p class="hint" style="margin-top:0;">Para productos que no están en el catálogo (por ejemplo textiles): se guardan con su precio de venta y su costo fijos y quedan disponibles en la búsqueda de los remitos. Si cargás uno con el mismo nombre, se actualizan sus valores.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <input id="nuevoProdCodigo" type="text" placeholder="Nº de artículo (opcional)" autocomplete="off" style="width:190px;">
+          <input id="nuevoProdNombre" type="text" placeholder="Nombre del producto" autocomplete="off" style="flex:1;min-width:200px;">
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+          <input id="nuevoProdPrecio" type="number" min="0" step="0.01" placeholder="Precio de venta" style="width:150px;">
+          <input id="nuevoProdCosto" type="number" min="0" step="0.01" placeholder="Costo" style="width:150px;">
+          <select id="nuevoProdProv" style="width:auto;min-width:180px;"></select>
+          <button id="nuevoProdGuardar" class="btn-primary" type="button">Guardar producto</button>
+        </div>
+        <p id="nuevoProdMsg" class="msg"></p>
       </div>
-      <p id="nuevoProdMsg" class="msg"></p>
-    </div>
-    <div class="card">
-      <h2>Asignar proveedor a los productos</h2>
-      <p class="hint">1) Elegí qué productos ver con los tres primeros cuadros (marca, texto, proveedor). 2) Tildalos. 3) En "Asignar a:" elegí el proveedor y tocá "Asignar a los tildados".</p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <select id="provMarca" title="Marca de pelsas-distribuidora"></select>
-        <input id="provBuscar" type="text" placeholder="Filtrar por código, nombre o marca..." autocomplete="off" style="flex:1;min-width:200px;">
-        <select id="provFiltro"></select>
+
+      <p class="hint" style="margin-top:14px;">Elegí qué productos ver, tildalos y asignales un proveedor.</p>
+      <div id="provChips" style="display:flex;flex-wrap:wrap;"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 10px;">
+        <select id="provMarca" title="Marca de pelsas-distribuidora" style="width:auto;min-width:200px;"></select>
+        <input id="provBuscar" type="text" placeholder="Buscar por código o nombre..." autocomplete="off" style="flex:1;min-width:200px;">
       </div>
-      <p id="provResumen" class="hint"></p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-        <button id="provSelTodos" class="btn-secondary" type="button">Tildar todos los resultados</button>
+        <span id="provResumen" class="hint" style="flex:1;min-width:180px;margin:0;"></span>
+        <button id="provSelTodos" class="btn-secondary" type="button">Tildar todos</button>
         <button id="provSelNada" class="btn-secondary" type="button">Destildar</button>
-        <strong id="provSelCant" style="font-size:13px;"></strong>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-        <select id="provAsignarA"></select>
-        <button id="provAsignar" class="btn-primary" type="button">Asignar a los tildados</button>
-        <button id="provQuitar" class="btn-secondary" type="button">Quitar proveedor</button>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
-        <input id="provPctPropio" type="number" min="0" max="100" step="0.01" placeholder="% propio" style="width:100px;">
-        <button id="provAplicarPct" class="btn-secondary" type="button">Aplicar % propio a los tildados</button>
-        <button id="provQuitarPct" class="btn-secondary" type="button">Quitar % propio</button>
       </div>
       <p id="provMsg2" class="msg"></p>
       <div style="overflow-x:auto;">
@@ -1874,6 +1873,20 @@ function setupProveedores() {
           <thead><tr><th></th><th>Código</th><th>Producto</th><th class="num">Precio</th><th>Proveedor</th><th class="num">% propio</th></tr></thead>
           <tbody id="provProductos"></tbody>
         </table>
+      </div>
+
+      <div id="provAcciones" style="display:none;position:sticky;bottom:8px;margin-top:12px;padding:12px;background:#e9f1ed;border:1px solid #bcd0c7;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.12);">
+        <strong id="provSelCant" style="display:block;margin-bottom:8px;"></strong>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="provAsignarA" style="width:auto;min-width:200px;"></select>
+          <button id="provAsignar" class="btn-primary" type="button">Asignar proveedor</button>
+          <button id="provQuitar" class="btn-secondary" type="button">Quitar proveedor</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+          <input id="provPctPropio" type="number" min="0" max="100" step="0.01" placeholder="% propio" style="width:110px;">
+          <button id="provAplicarPct" class="btn-secondary" type="button">Aplicar % propio</button>
+          <button id="provQuitarPct" class="btn-secondary" type="button">Quitar % propio</button>
+        </div>
       </div>
     </div>`;
   main.appendChild(sec);
@@ -1934,6 +1947,13 @@ function setupProveedores() {
   });
 
   // ---- Producto nuevo (artículo manual con costo y venta fijos) ----
+  document.getElementById("provNuevoToggle").addEventListener("click", () => {
+    const form = document.getElementById("provNuevoForm");
+    const abrir = form.style.display === "none";
+    form.style.display = abrir ? "block" : "none";
+    document.getElementById("provNuevoToggle").textContent = abrir ? "Cerrar" : "+ Producto nuevo";
+    if (abrir) document.getElementById("nuevoProdNombre").focus();
+  });
   document.getElementById("nuevoProdGuardar").addEventListener("click", async () => {
     const codigo = document.getElementById("nuevoProdCodigo").value.trim();
     const nombre = document.getElementById("nuevoProdNombre").value.trim();
@@ -1959,11 +1979,20 @@ function setupProveedores() {
     document.getElementById("nuevoProdNombre").focus();
   });
 
-  // ---- Filtros y selección ----
-  const repintar = () => renderProductosProv();
-  document.getElementById("provBuscar").addEventListener("input", repintar);
-  document.getElementById("provFiltro").addEventListener("change", repintar);
-  document.getElementById("provMarca").addEventListener("change", repintar);
+  // ---- Qué ver: botones de proveedor, marca y texto ----
+  document.getElementById("provChips").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-vista]");
+    if (!b) return;
+    provVista = b.dataset.vista;
+    selProv.clear();
+    msg("provMsg2", "", "");
+    renderChips();
+    renderProductosProv();
+  });
+  document.getElementById("provMarca").addEventListener("change", () => { selProv.clear(); renderProductosProv(); });
+  document.getElementById("provBuscar").addEventListener("input", () => renderProductosProv());
+
+  // ---- Tildar ----
   document.getElementById("provSelTodos").addEventListener("click", () => {
     productosFiltradosProv().forEach((p) => selProv.add(p.clave));
     renderProductosProv();
@@ -1984,13 +2013,14 @@ function setupProveedores() {
     const err = await guardarAsignaciones(claves, campos);
     if (err) { msg("provMsg2", "Error: " + err, "error"); return; }
     selProv.clear();
-    msg("provMsg2", `${textoOk} (${claves.length} producto${claves.length === 1 ? "" : "s"}).`, "ok");
     renderProveedores();
+    msg("provMsg2", `${textoOk} (${claves.length} producto${claves.length === 1 ? "" : "s"}).`, "ok");
   };
   document.getElementById("provAsignar").addEventListener("click", () => {
     const v = document.getElementById("provAsignarA").value;
-    if (!v) { msg("provMsg2", "Elegí un proveedor.", "error"); return; }
-    aplicar({ proveedor_id: Number(v) }, "Proveedor asignado");
+    if (!v) { msg("provMsg2", "Elegí el proveedor al que querés asignarlos.", "error"); return; }
+    const pr = proveedores.find((x) => String(x.id) === v);
+    aplicar({ proveedor_id: Number(v) }, `Asignados a ${pr ? pr.nombre : "el proveedor"}`);
   });
   document.getElementById("provQuitar").addEventListener("click", () => aplicar({ proveedor_id: null }, "Proveedor quitado"));
   document.getElementById("provAplicarPct").addEventListener("click", () => {
@@ -2020,9 +2050,17 @@ async function guardarAsignaciones(claves, campos) {
   return null;
 }
 
+// Barra de acciones: solo se ve cuando hay productos tildados.
 function actualizarContadorSel() {
-  const el = document.getElementById("provSelCant");
-  if (el) el.textContent = selProv.size ? `${selProv.size} tildado${selProv.size === 1 ? "" : "s"}` : "";
+  const barra = document.getElementById("provAcciones");
+  const cant = document.getElementById("provSelCant");
+  if (!barra || !cant) return;
+  if (!selProv.size) { barra.style.display = "none"; cant.textContent = ""; return; }
+  const visibles = new Set(provVisibles.map((p) => p.clave));
+  const fuera = [...selProv].filter((k) => !visibles.has(k)).length;
+  cant.textContent = `${selProv.size} producto${selProv.size === 1 ? "" : "s"} tildado${selProv.size === 1 ? "" : "s"}` +
+    (fuera ? ` (${fuera} no se ven con el filtro actual)` : "");
+  barra.style.display = "block";
 }
 
 function renderProveedores() {
@@ -2042,26 +2080,45 @@ function renderProveedores() {
       </tr>`).join("")
     : `<tr><td colspan="4" class="empty-row">Todavía no cargaste proveedores</td></tr>`;
 
-  const opciones = proveedores.map((p) => `<option value="${p.id}">${esc(p.nombre)} (${p.pct == null ? "costo a mano" : p.pct + "%"})</option>`).join("");
-  const filtro = document.getElementById("provFiltro");
-  const filtroActual = filtro.value;
-  filtro.innerHTML = `<option value="">Mostrar: todos los productos</option><option value="sin">Mostrar: solo los que no tienen proveedor</option>` +
-    proveedores.map((p) => `<option value="${p.id}">Mostrar: productos de ${esc(p.nombre)}</option>`).join("");
-  filtro.value = [...filtro.options].some((o) => o.value === filtroActual) ? filtroActual : "";
+  const etiquetaProv = (p) => `${esc(p.nombre)} (${p.pct == null ? "costo a mano" : p.pct + "%"})`;
 
   const asignar = document.getElementById("provAsignarA");
   const asignarActual = asignar.value;
-  asignar.innerHTML = `<option value="">Asignar a: elegir proveedor...</option>` +
-    proveedores.map((p) => `<option value="${p.id}">Asignar a: ${esc(p.nombre)} (${p.pct == null ? "costo a mano" : p.pct + "%"})</option>`).join("");
+  asignar.innerHTML = `<option value="">Elegir proveedor...</option>` +
+    proveedores.map((p) => `<option value="${p.id}">${etiquetaProv(p)}</option>`).join("");
   asignar.value = [...asignar.options].some((o) => o.value === asignarActual) ? asignarActual : "";
 
   const nuevoSel = document.getElementById("nuevoProdProv");
   const nuevoActual = nuevoSel.value;
-  nuevoSel.innerHTML = `<option value="">Sin proveedor</option>` + opciones;
+  nuevoSel.innerHTML = `<option value="">Sin proveedor</option>` +
+    proveedores.map((p) => `<option value="${p.id}">${etiquetaProv(p)}</option>`).join("");
   nuevoSel.value = [...nuevoSel.options].some((o) => o.value === nuevoActual) ? nuevoActual : "";
 
   poblarMarcasProv();
+  renderChips();
   renderProductosProv();
+}
+
+// Botones para elegir qué ver: Todos / Sin proveedor / uno por proveedor, cada uno con su cantidad.
+function renderChips() {
+  const todos = listaProductosUnicos();
+  const cuenta = {};
+  let sin = 0;
+  todos.forEach((p) => {
+    const m = mapaProv[p.clave];
+    if (m && m.proveedor_id != null) cuenta[m.proveedor_id] = (cuenta[m.proveedor_id] || 0) + 1; else sin++;
+  });
+  if (provVista && provVista !== "sin" && !proveedores.some((p) => String(p.id) === String(provVista))) provVista = "";
+  const chip = (vista, texto, n) => {
+    const activo = String(provVista) === String(vista);
+    const estilo = "padding:7px 14px;margin:0 8px 8px 0;border-radius:999px;font-size:14px;cursor:pointer;border:1px solid " +
+      (activo ? "#1f4d42;background:#1f4d42;color:#fff;" : "#c4d0ca;background:#fff;color:#222;");
+    return `<button type="button" data-vista="${escapeAttr(vista)}" style="${estilo}">${esc(texto)} <strong>${n}</strong></button>`;
+  };
+  document.getElementById("provChips").innerHTML =
+    chip("", "Todos", todos.length) +
+    chip("sin", "Sin proveedor", sin) +
+    proveedores.map((p) => chip(String(p.id), p.nombre, cuenta[p.id] || 0)).join("");
 }
 
 // Desplegable de marcas de pelsas-distribuidora, con la cantidad de productos de cada una.
@@ -2071,21 +2128,22 @@ function poblarMarcasProv() {
   const cuenta = {};
   listaProductosUnicos().forEach((p) => { if (p.marca) cuenta[p.marca] = (cuenta[p.marca] || 0) + 1; });
   const marcas = Object.keys(cuenta).sort(_cmp);
-  sel.innerHTML = `<option value="">Mostrar: todas las marcas</option>` +
+  sel.innerHTML = `<option value="">Todas las marcas</option>` +
     marcas.map((m) => `<option value="${escapeAttr(m)}">${esc(m)} (${cuenta[m]})</option>`).join("");
   sel.value = marcas.includes(actual) ? actual : "";
 }
 
 function renderProductosProv() {
-  const todos = listaProductosUnicos();
-  const sinProv = todos.filter((p) => { const m = mapaProv[p.clave]; return !(m && m.proveedor_id != null); }).length;
   const filtrados = productosFiltradosProv();
+  provVisibles = filtrados;
 
+  const n = filtrados.length;
   document.getElementById("provResumen").textContent =
-    `${todos.length} productos en total · ${sinProv} sin proveedor · ${filtrados.length} en este filtro` +
-    (filtrados.length > MAX_FILAS_PROV ? ` (se muestran los primeros ${MAX_FILAS_PROV}; "Tildar todos los resultados" tilda los ${filtrados.length})` : "");
+    `${n} producto${n === 1 ? "" : "s"} en esta vista` +
+    (n > MAX_FILAS_PROV ? ` · se muestran los primeros ${MAX_FILAS_PROV} ("Tildar todos" tilda los ${n})` : "");
 
-  document.getElementById("provProductos").innerHTML = filtrados.length
+  const vacio = provVista === "sin" ? "No quedan productos sin proveedor con este filtro" : "No hay productos con este filtro";
+  document.getElementById("provProductos").innerHTML = n
     ? filtrados.slice(0, MAX_FILAS_PROV).map((p) => {
         const m = mapaProv[p.clave];
         const pr = m && m.proveedor_id != null ? proveedores.find((x) => x.id === m.proveedor_id) : null;
@@ -2098,7 +2156,7 @@ function renderProductosProv() {
           <td class="num">${m && m.pct_propio != null ? m.pct_propio + "%" : "—"}</td>
         </tr>`;
       }).join("")
-    : `<tr><td colspan="6" class="empty-row">No hay productos con ese filtro</td></tr>`;
+    : `<tr><td colspan="6" class="empty-row">${vacio}</td></tr>`;
 
   actualizarContadorSel();
 }
