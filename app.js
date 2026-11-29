@@ -2053,30 +2053,30 @@ function setupProveedores() {
 
   // ---- Ficha de producto: clic en una fila para editar todos sus datos ----
   const ficha = document.createElement("div");
-  ficha.id = "provFicha";
+  ficha.id = "pfModal";
   ficha.style.cssText = "display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:1000;align-items:center;justify-content:center;padding:16px;";
   const lbl = "display:block;margin:10px 0 4px;font-size:14px;";
   const inp = "width:100%;box-sizing:border-box;";
   ficha.innerHTML = `
     <div style="background:#fff;border-radius:10px;padding:18px;width:100%;max-width:460px;max-height:90vh;overflow:auto;box-shadow:0 8px 30px rgba(0,0,0,.25);">
       <h2 style="margin:0 0 4px;">Editar producto</h2>
-      <p id="fichaInfo" class="hint" style="margin:0 0 6px;"></p>
-      <label for="fichaCodigo" style="${lbl}">Nº de artículo</label>
-      <input id="fichaCodigo" type="text" autocomplete="off" style="${inp}">
-      <label for="fichaNombre" style="${lbl}">Nombre</label>
-      <input id="fichaNombre" type="text" autocomplete="off" style="${inp}">
+      <p id="pfInfo" class="hint" style="margin:0 0 6px;"></p>
+      <label for="pfCodigo" style="${lbl}">Nº de artículo</label>
+      <input id="pfCodigo" type="text" autocomplete="off" style="${inp}">
+      <label for="pfNombre" style="${lbl}">Nombre</label>
+      <input id="pfNombre" type="text" autocomplete="off" style="${inp}">
       <div style="display:flex;gap:10px;">
-        <div style="flex:1;"><label for="fichaPrecio" style="${lbl}">Precio de venta</label><input id="fichaPrecio" type="number" min="0" step="0.01" style="${inp}"></div>
-        <div style="flex:1;"><label for="fichaCosto" style="${lbl}">Costo</label><input id="fichaCosto" type="number" min="0" step="0.01" style="${inp}"></div>
+        <div style="flex:1;"><label for="pfPrecio" style="${lbl}">Precio de venta</label><input id="pfPrecio" type="number" min="0" step="0.01" style="${inp}"></div>
+        <div style="flex:1;"><label for="pfCosto" style="${lbl}">Costo</label><input id="pfCosto" type="number" min="0" step="0.01" style="${inp}"></div>
       </div>
-      <label for="fichaProv" style="${lbl}">Proveedor</label>
-      <select id="fichaProv" style="${inp}"></select>
-      <label for="fichaPct" style="${lbl}">% propio (opcional, reemplaza el % del proveedor)</label>
-      <input id="fichaPct" type="number" min="0" max="100" step="0.01" style="${inp}">
-      <p id="fichaMsg" class="msg"></p>
+      <label for="pfProv" style="${lbl}">Proveedor</label>
+      <select id="pfProv" style="${inp}"></select>
+      <label for="pfPct" style="${lbl}">% propio (opcional, reemplaza el % del proveedor)</label>
+      <input id="pfPct" type="number" min="0" max="100" step="0.01" style="${inp}">
+      <p id="pfMsg" class="msg"></p>
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px;">
-        <button id="fichaCancelar" class="btn-secondary" type="button">Cancelar</button>
-        <button id="fichaGuardar" class="btn-primary" type="button">Guardar</button>
+        <button id="pfCancelar" class="btn-secondary" type="button">Cancelar</button>
+        <button id="pfGuardar" class="btn-primary" type="button">Guardar</button>
       </div>
     </div>`;
   document.body.appendChild(ficha);
@@ -2091,24 +2091,24 @@ function setupProveedores() {
     const m = mapaProv[clave] || null;
     const auto = costoAutomatico(p.codigo, p.nombre, p.precio);
     fichaClave = clave;
-    document.getElementById("fichaInfo").textContent =
+    document.getElementById("pfInfo").textContent =
       (p.marca ? `Marca: ${p.marca} · ` : "") +
       (enCatalogo ? "Del catálogo: al guardar, tu versión reemplaza a la del catálogo en la búsqueda de remitos." : "Producto manual.");
-    const cod = document.getElementById("fichaCodigo");
-    const nom = document.getElementById("fichaNombre");
+    const cod = document.getElementById("pfCodigo");
+    const nom = document.getElementById("pfNombre");
     cod.value = p.codigo || "";
     cod.disabled = enCatalogo;                           // el código une al producto con su marca y su proveedor
     nom.value = p.nombre || "";
     nom.disabled = enCatalogo && clave.startsWith("n:"); // sin código, el nombre es su identificación
-    document.getElementById("fichaPrecio").value = p.precio ?? "";
-    const costoEl = document.getElementById("fichaCosto");
+    document.getElementById("pfPrecio").value = p.precio ?? "";
+    const costoEl = document.getElementById("pfCosto");
     costoEl.value = mp && mp.costo != null ? mp.costo : "";
     costoEl.placeholder = auto != null ? `Automático: ${money(auto)}` : "A mano en cada remito";
-    document.getElementById("fichaProv").innerHTML = `<option value="">Sin proveedor</option>` +
+    document.getElementById("pfProv").innerHTML = `<option value="">Sin proveedor</option>` +
       proveedores.map((x) => `<option value="${x.id}">${esc(x.nombre)}</option>`).join("");
-    document.getElementById("fichaProv").value = m && m.proveedor_id != null ? String(m.proveedor_id) : "";
-    document.getElementById("fichaPct").value = m && m.pct_propio != null ? m.pct_propio : "";
-    msg("fichaMsg", "", "");
+    document.getElementById("pfProv").value = m && m.proveedor_id != null ? String(m.proveedor_id) : "";
+    document.getElementById("pfPct").value = m && m.pct_propio != null ? m.pct_propio : "";
+    msg("pfMsg", "", "");
     ficha.style.display = "flex";
     nom.disabled ? cod.focus() : nom.focus();
   };
@@ -2118,22 +2118,22 @@ function setupProveedores() {
     const tr = e.target.closest("tr[data-ficha]");
     if (tr) abrirFicha(tr.dataset.ficha);
   });
-  document.getElementById("fichaCancelar").addEventListener("click", cerrarFicha);
+  document.getElementById("pfCancelar").addEventListener("click", cerrarFicha);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && ficha.style.display !== "none") cerrarFicha(); });
 
-  document.getElementById("fichaGuardar").addEventListener("click", async () => {
+  document.getElementById("pfGuardar").addEventListener("click", async () => {
     const clave = fichaClave;
     if (!clave) return;
-    const fmsg = (t, tipo) => msg("fichaMsg", t, tipo);
+    const fmsg = (t, tipo) => msg("pfMsg", t, tipo);
     const p = listaProductosUnicos().find((x) => x.clave === clave);
     if (!p) { fmsg("No se encontró el producto.", "error"); return; }
 
-    const codigo = document.getElementById("fichaCodigo").value.trim();
-    const nombre = document.getElementById("fichaNombre").value.trim();
-    const precioTxt = document.getElementById("fichaPrecio").value.trim();
-    const costoTxt = document.getElementById("fichaCosto").value.trim();
-    const pctTxt = document.getElementById("fichaPct").value.trim();
-    const provVal = document.getElementById("fichaProv").value;
+    const codigo = document.getElementById("pfCodigo").value.trim();
+    const nombre = document.getElementById("pfNombre").value.trim();
+    const precioTxt = document.getElementById("pfPrecio").value.trim();
+    const costoTxt = document.getElementById("pfCosto").value.trim();
+    const pctTxt = document.getElementById("pfPct").value.trim();
+    const provVal = document.getElementById("pfProv").value;
     const precio = Number(precioTxt);
     const costo = costoTxt === "" ? null : Number(costoTxt);
     const pct = pctTxt === "" ? null : Number(pctTxt);
