@@ -41,11 +41,21 @@ function pick(obj, names, fallback = "") {
   }
   return fallback;
 }
+// Foto de un producto de buscador-v2 (para las tarjetas de WhatsApp de la pestaña "A contactar").
+// Usa el campo de foto del catálogo si trae una URL completa; si no, el bucket fotos-productos de Supabase.
+function fotoBuscador(p, codigo) {
+  const directa = pick(p, ["foto", "imagen", "img", "image", "foto_url"], "");
+  if (typeof directa === "string" && /^https?:\/\//.test(directa)) return directa;
+  if (!codigo || !CONFIG.SUPABASE_URL) return "";
+  return `${CONFIG.SUPABASE_URL}/storage/v1/object/public/fotos-productos/${encodeURIComponent(codigo.replace(/\//g, "-"))}.webp`;
+}
 function productoCampos(p) {
+  const codigo = String(pick(p, ["codigo", "código", "id", "code"]));
   return {
-    codigo: String(pick(p, ["codigo", "código", "id", "code"])),
+    codigo,
     nombre: String(pick(p, ["nombre", "descripcion", "descripción", "name", "producto"])),
     precio: Number(pick(p, ["precio", "price"], 0)),
+    foto: fotoBuscador(p, codigo),
   };
 }
 
@@ -156,6 +166,15 @@ async function cargarCatalogoDistribuidora() {
     const data = await res.json();
     const marcas = {};
     (data.brands || []).forEach((b) => { marcas[b.id] = b; });
+    // Fotos (mismas reglas que la distribuidora): los productos traídos de V2 usan su URL de Supabase;
+    // el resto, img/{código}.webp del repo (se piden por raw.githubusercontent.com, que permite exportar la tarjeta).
+    const baseImg = CONFIG.DISTRIBUIDORA_JSON_URL.replace(/[^/]*$/, "");
+    const propios = new Set();
+    Object.values(data.products || {}).forEach((l) => (l || []).forEach((p) => { if (!p.v2 && p.art) propios.add(String(p.art)); }));
+    const fotoDe = (p, codigo) => {
+      if (p.v2 && !propios.has(codigo)) return typeof p.img === "string" ? p.img : "";
+      return codigo ? `${baseImg}img/${encodeURIComponent(codigo)}.webp` : "";
+    };
     const out = [];
     Object.entries(data.products || {}).forEach(([marcaId, lista]) => {
       const marca = marcas[marcaId];
@@ -165,14 +184,15 @@ async function cargarCatalogoDistribuidora() {
       (lista || []).forEach((p) => {
         if (p.activo === false) return;
         const codigo = String(p.art || p.id || "");
+        const foto = fotoDe(p, codigo);
         const nombre = String(p.name || "");
         const unit = Number(p.unit) || 0;
         const caja = Number(p.caja) || 0;
         if (unit && caja && unit !== caja) {
-          out.push({ codigo, nombre: `${nombre} (unidad)`, precio: unit, busqueda, marca: nombreMarca });
-          out.push({ codigo, nombre: `${nombre} (${p.present || "caja"})`, precio: caja, busqueda, marca: nombreMarca });
+          out.push({ codigo, nombre: `${nombre} (unidad)`, precio: unit, busqueda, marca: nombreMarca, foto });
+          out.push({ codigo, nombre: `${nombre} (${p.present || "caja"})`, precio: caja, busqueda, marca: nombreMarca, foto });
         } else {
-          out.push({ codigo, nombre: p.present ? `${nombre} (${p.present})` : nombre, precio: unit || caja, busqueda, marca: nombreMarca });
+          out.push({ codigo, nombre: p.present ? `${nombre} (${p.present})` : nombre, precio: unit || caja, busqueda, marca: nombreMarca, foto });
         }
       });
     });

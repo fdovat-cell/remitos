@@ -13,6 +13,7 @@
   <nav class="tabs">
     <button class="tab-btn active" data-tab="nuevo">Nuevo remito</button>
     <button class="tab-btn" data-tab="clientes">Clientes</button>
+    <button class="tab-btn" data-tab="contactar">A contactar</button>
     <button class="tab-btn" data-tab="historial">Historial</button>
     <button class="tab-btn" data-tab="resumen">Resumen</button>
   </nav>
@@ -154,6 +155,23 @@
     </div>
   </section>
 
+  <!-- ===================== TAB: A CONTACTAR ===================== -->
+  <section id="tab-contactar" class="tab-panel">
+    <div class="card">
+      <div class="card-header-row">
+        <h2>A contactar hoy</h2>
+        <button id="contactarActualizar" class="btn-secondary" type="button">Actualizar</button>
+      </div>
+      <p id="contactarResumen" class="hint"></p>
+      <div class="contactar-filtros">
+        <label class="hint"><input type="checkbox" id="contactarVerHechos" /> Mostrar ya contactados</label>
+        <label class="hint"><input type="checkbox" id="contactarVerInactivos" /> Incluir inactivos (más de 4 meses)</label>
+      </div>
+      <ul id="contactarLista" class="contactar-lista"></ul>
+      <button id="contactarVerMas" class="btn-link hidden" type="button"></button>
+    </div>
+  </section>
+
   <!-- ===================== TAB: HISTORIAL ===================== -->
   <section id="tab-historial" class="tab-panel">
     <div class="card">
@@ -233,6 +251,31 @@
   </div>
 </div>
 
+<!-- ===================== MODAL: mensaje de reposición ===================== -->
+<div id="modalContactar" class="modal hidden">
+  <div class="modal-box modal-contactar">
+    <div class="contactar-modal-head">
+      <h2 id="contactarTitulo">Mensaje para el cliente</h2>
+      <button id="contactarX" class="row-remove" type="button" title="Cerrar">✕</button>
+    </div>
+    <canvas id="contactarCanvas" class="contactar-canvas" width="1080" height="10"></canvas>
+    <label>Mensaje <textarea id="contactarMensaje" rows="5"></textarea></label>
+    <div id="contactarChecks" class="contactar-checks"></div>
+    <div class="contactar-acciones">
+      <button id="contactarCompartir" class="btn-primary" type="button">Compartir tarjeta</button>
+      <button id="contactarDescargar" class="btn-secondary" type="button">Descargar imagen</button>
+      <button id="contactarCopiarImg" class="btn-secondary" type="button">Copiar imagen</button>
+      <button id="contactarCopiarTxt" class="btn-secondary" type="button">Copiar mensaje</button>
+      <button id="contactarAbrirChat" class="btn-secondary" type="button">Abrir WhatsApp con el texto</button>
+    </div>
+    <p id="contactarMsg" class="msg"></p>
+    <div class="modal-actions">
+      <button id="contactarHecho" class="btn-link" type="button">Marcar como contactado</button>
+      <button id="contactarCerrar" class="btn-secondary" type="button">Cerrar</button>
+    </div>
+  </div>
+</div>
+
 <div id="modalVistaPrevia" class="modal hidden">
   <div class="modal-box modal-preview">
     <h2 id="vistaPreviaTitulo">Vista previa</h2>
@@ -250,5 +293,6 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="config.js"></script>
 <script src="app.js"></script>
+<script src="contactar.js"></script>
 </body>
 </html>

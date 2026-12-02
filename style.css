@@ -301,3 +301,30 @@ input:focus, textarea:focus, select:focus {
 .remito-total { font-weight: 600; white-space: nowrap; }
 .remito-detalle { padding: 4px 12px 12px; border-top: 1px dashed var(--line); }
 .detalle-table tfoot td { border-top: 1px solid var(--line); padding-top: 8px; }
+
+
+/* ---------- A contactar (avisos de reposición por WhatsApp) ---------- */
+.contactar-filtros { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 4px; }
+.contactar-filtros input { width: auto; margin-right: 4px; vertical-align: middle; }
+.contactar-lista { list-style: none; margin: 10px 0 0; padding: 0; }
+.contactar-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 8px; border-bottom: 1px solid var(--line);
+}
+.contactar-item.hecho { opacity: 0.6; }
+.contactar-info { flex: 1; min-width: 200px; }
+.contactar-meta { font-size: 0.82rem; color: var(--ink-soft); margin-top: 2px; }
+.contactar-atraso { color: var(--warn); font-weight: 600; }
+
+.modal-box.modal-contactar { max-width: 580px; max-height: 94vh; overflow-y: auto; }
+.contactar-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.contactar-modal-head h2 { margin: 0; }
+.contactar-canvas {
+  display: block; width: 100%; height: auto; margin-bottom: 14px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: #fff;
+}
+.contactar-checks { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px; }
+.modal-box .contactar-check { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 0.88rem; color: var(--ink); }
+.modal-box .contactar-check input { width: auto; margin: 0; }
+.contactar-acciones { display: flex; flex-wrap: wrap; gap: 8px; }
+.contactar-acciones button { flex: 1 1 auto; }
