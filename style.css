@@ -328,3 +328,6 @@ input:focus, textarea:focus, select:focus {
 .modal-box .contactar-check input { width: auto; margin: 0; }
 .contactar-acciones { display: flex; flex-wrap: wrap; gap: 8px; }
 .contactar-acciones button { flex: 1 1 auto; }
+.contactar-sincel { font-size: 0.72rem; font-weight: 600; color: var(--warn); border: 1px solid var(--warn); border-radius: 10px; padding: 1px 7px; margin-left: 6px; white-space: nowrap; }
+.modal-box .contactar-opc { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 0.9rem; color: var(--ink); }
+.modal-box .contactar-opc input { width: auto; margin: 0; }

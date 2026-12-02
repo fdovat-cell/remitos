@@ -158,6 +158,12 @@
   <!-- ===================== TAB: A CONTACTAR ===================== -->
   <section id="tab-contactar" class="tab-panel">
     <div class="card">
+      <h2>Buscar cliente</h2>
+      <input type="text" id="contactarBuscar" placeholder="Nombre, dirección o número..." autocomplete="off" />
+      <p id="contactarBuscarInfo" class="hint"></p>
+      <ul id="contactarBuscarResultados" class="contactar-lista"></ul>
+    </div>
+    <div class="card">
       <div class="card-header-row">
         <h2>A contactar hoy</h2>
         <button id="contactarActualizar" class="btn-secondary" type="button">Actualizar</button>
@@ -260,6 +266,7 @@
     </div>
     <canvas id="contactarCanvas" class="contactar-canvas" width="1080" height="10"></canvas>
     <label>Mensaje <textarea id="contactarMensaje" rows="5"></textarea></label>
+    <label id="contactarLibreOpc" class="contactar-opc hidden"><input type="checkbox" id="contactarIncluirTarjeta" /> Incluir tarjeta de lo de siempre</label>
     <div id="contactarChecks" class="contactar-checks"></div>
     <div class="contactar-acciones">
       <button id="contactarCompartir" class="btn-primary" type="button">Compartir tarjeta</button>

@@ -1,5 +1,5 @@
 // ===================================================================
-// A contactar — avisos de reposición por WhatsApp (pestaña nueva)
+// A contactar — avisos de reposición por WhatsApp (pestaña nueva) y mensajes libres a cualquier cliente
 // Se carga DESPUÉS de app.js y usa sus datos: sb, clientesCache, cargarClientes,
 // productos, productosManuales, esProveedor, esLineaDescuento, money, diasDesde,
 // fechaHoyLocal. No modifica ninguna función existente.
@@ -14,6 +14,8 @@
   const MAX_EN_TARJETA = 6;          // productos máximos en la tarjeta
   const MAX_CANDIDATOS = 12;         // productos habituales que se ofrecen para tildar
   const LINK_CATALOGO = "pelsas-distribuidora.pages.dev";
+  const LIBRE_KEY = "remitos_mensaje_libre"; // último texto de "mensaje libre" (con {nombre} en lugar del nombre)
+  const MAX_BUSQUEDA = 15;           // resultados que muestra el buscador de clientes
 
   let remitosFechas = null;          // { t, porCliente: { clienteId: [fechas únicas, de menor a mayor] } }
   let verMas = false;
@@ -369,9 +371,23 @@
   }
 
   function setBotones(habilitados) {
-    ["contactarCompartir", "contactarDescargar", "contactarCopiarImg", "contactarCopiarTxt", "contactarAbrirChat"].forEach((id) => {
-      $(id).disabled = !habilitados;
-    });
+    const libre = !!(actual && actual.libre);
+    ["contactarCompartir", "contactarDescargar", "contactarCopiarImg"].forEach((id) => { $(id).disabled = !habilitados; });
+    // En "mensaje libre" el texto siempre se puede copiar o abrir en WhatsApp, haya tarjeta o no.
+    ["contactarCopiarTxt", "contactarAbrirChat"].forEach((id) => { $(id).disabled = libre ? false : !habilitados; });
+  }
+
+  // Qué se ve en el modal: en "mensaje libre" la tarjeta y sus botones solo si se la incluye.
+  function visibilidadBotones() {
+    const libre = !!(actual && actual.libre);
+    const conImagen = !libre || $("contactarIncluirTarjeta").checked;
+    $("contactarCompartir").classList.toggle("hidden", !conImagen || !navigator.share);
+    $("contactarDescargar").classList.toggle("hidden", !conImagen);
+    $("contactarCopiarImg").classList.toggle("hidden", !conImagen || !(window.ClipboardItem && navigator.clipboard));
+    $("contactarCanvas").classList.toggle("hidden", !conImagen);
+    $("contactarChecks").classList.toggle("hidden", !conImagen);
+    $("contactarLibreOpc").classList.toggle("hidden", !libre);
+    $("contactarHecho").classList.toggle("hidden", libre);
   }
 
   function renderChecks() {
@@ -436,8 +452,7 @@
     $("contactarTitulo").textContent = "Mensaje para " + c.nombre;
     $("contactarMensaje").value = mensajeBase(c, it.dias);
     $("contactarChecks").innerHTML = "";
-    $("contactarCompartir").classList.toggle("hidden", !navigator.share);
-    $("contactarCopiarImg").classList.toggle("hidden", !(window.ClipboardItem && navigator.clipboard));
+    visibilidadBotones();
     setBotones(false);
     mostrarMsg("Preparando la tarjeta…");
     $("modalContactar").classList.remove("hidden");
@@ -461,8 +476,108 @@
     }
   }
 
+  // ---------- Mensaje libre (cualquier cliente, aviso puntual) ----------
+  function textoLibre(c) {
+    let plantilla = "";
+    try { plantilla = localStorage.getItem(LIBRE_KEY) || ""; } catch (e) { /* sin almacenamiento */ }
+    return plantilla ? plantilla.split("{nombre}").join(c.nombre) : `Hola ${c.nombre}, `;
+  }
+
+  function abrirLibre(c) {
+    actual = { cliente: c, dias: null, libre: true, cargado: false, candidatos: [], marcados: new Set() };
+    tokenDibujo++;
+    $("contactarTitulo").textContent = "Mensaje para " + c.nombre;
+    $("contactarMensaje").value = textoLibre(c);
+    $("contactarChecks").innerHTML = "";
+    $("contactarIncluirTarjeta").checked = false;
+    visibilidadBotones();
+    setBotones(false);
+    mostrarMsg(telefonoWA(c.telefono) ? "" : "Este cliente no tiene celular cargado: en WhatsApp vas a elegir el chat a mano.");
+    $("modalContactar").classList.remove("hidden");
+    $("contactarMensaje").focus();
+  }
+
+  async function alternarTarjetaLibre() {
+    visibilidadBotones();
+    if (!actual || !actual.libre) return;
+    if (!$("contactarIncluirTarjeta").checked) { tokenDibujo++; setBotones(false); mostrarMsg(""); return; }
+    const c = actual.cliente;
+    if (!actual.cargado) {
+      mostrarMsg("Preparando la tarjeta…");
+      try {
+        const cands = await calcularHabituales(c.id);
+        if (!actual || actual.cliente !== c) return;
+        actual.candidatos = cands;
+        actual.cargado = true;
+        cands.slice(0, MAX_EN_TARJETA).forEach((_, i) => actual.marcados.add(i));
+      } catch (e) {
+        console.error(e);
+        mostrarMsg("No se pudo preparar la tarjeta: " + (e && e.message ? e.message : e), "error");
+        return;
+      }
+    }
+    if (!actual.candidatos.length) {
+      $("contactarIncluirTarjeta").checked = false;
+      visibilidadBotones();
+      mostrarMsg("Este cliente no tiene productos habituales en el catálogo para armar la tarjeta.", "error");
+      return;
+    }
+    renderChecks();
+    await redibujar();
+    mostrarMsg("");
+  }
+
+  // ---------- Buscador de clientes ----------
+  const norm = (s) => String(s == null ? "" : s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+  // Busca por nombre, dirección o número (todas las palabras tienen que aparecer). Sin proveedores.
+  function filtrarClientes(texto) {
+    const q = norm(texto).trim();
+    if (!q) return { total: 0, lista: [] };
+    const tokens = q.split(/\s+/);
+    const hallados = clientesCache
+      .filter((c) => !esProveedor(c))
+      .filter((c) => {
+        const h = norm(`${c.numero == null ? "" : c.numero} ${c.nombre} ${c.direccion || ""}`);
+        return tokens.every((t) => h.includes(t));
+      });
+    const rank = (c) => (String(c.numero) === q ? 0 : norm(c.nombre).startsWith(q) ? 1 : 2);
+    hallados.sort((a, b) => rank(a) - rank(b) || String(a.nombre).localeCompare(String(b.nombre), "es"));
+    return { total: hallados.length, lista: hallados.slice(0, MAX_BUSQUEDA) };
+  }
+
+  async function buscarClientes() {
+    const ul = $("contactarBuscarResultados");
+    const info = $("contactarBuscarInfo");
+    ul.innerHTML = "";
+    info.textContent = "";
+    if (!$("contactarBuscar").value.trim()) return;
+    if (!clientesCache.length) { try { await cargarClientes(); } catch (e) { /* se muestra vacío */ } }
+    const { total, lista } = filtrarClientes($("contactarBuscar").value);
+    if (!total) { info.textContent = "No encontré clientes con eso."; return; }
+    if (total > lista.length) info.textContent = `Mostrando ${lista.length} de ${total}. Escribí más para afinar.`;
+    lista.forEach((c) => {
+      const li = document.createElement("li");
+      li.className = "contactar-item";
+      const sinCel = !telefonoWA(c.telefono);
+      li.innerHTML =
+        `<div class="contactar-info">` +
+        `<div class="cliente-li-nombre">#${c.numero ?? "—"} ${esc(c.nombre)}${sinCel ? ' <span class="contactar-sincel">sin celular</span>' : ""}</div>` +
+        `<div class="cliente-li-dir">${esc(c.direccion || "sin dirección")}</div>` +
+        `</div>`;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn-secondary";
+      b.textContent = "Mensaje libre";
+      b.addEventListener("click", () => abrirLibre(c));
+      li.appendChild(b);
+      ul.appendChild(li);
+    });
+  }
+
   function cerrarContactar() {
     $("modalContactar").classList.add("hidden");
+    $("contactarIncluirTarjeta").checked = false;
     actual = null;
     tokenDibujo++;
     pintarLista();
@@ -489,7 +604,8 @@
         return;
       }
       await navigator.share(datos);
-      marcarContactado(true);
+      if (actual && actual.libre) mostrarMsg("Enviado.", "ok");
+      else marcarContactado(true);
     } catch (e) {
       if (e && e.name === "AbortError") return; // cerró el menú de compartir
       console.error(e);
@@ -545,6 +661,14 @@
     if (!$("tab-contactar") || !$("modalContactar")) return;
     const tab = document.querySelector('.tab-btn[data-tab="contactar"]');
     if (tab) tab.addEventListener("click", () => renderContactar(false));
+    $("contactarBuscar").addEventListener("input", buscarClientes);
+    $("contactarIncluirTarjeta").addEventListener("change", alternarTarjetaLibre);
+    $("contactarMensaje").addEventListener("input", () => {
+      // En mensaje libre se recuerda el texto para el próximo cliente, con el nombre cambiado solo.
+      if (!actual || !actual.libre || !actual.cliente.nombre) return;
+      const plantilla = $("contactarMensaje").value.split(actual.cliente.nombre).join("{nombre}");
+      try { localStorage.setItem(LIBRE_KEY, plantilla); } catch (e) { /* sin almacenamiento */ }
+    });
     $("contactarVerHechos").addEventListener("change", pintarLista);
     $("contactarVerInactivos").addEventListener("change", pintarLista);
     $("contactarVerMas").addEventListener("click", () => { verMas = true; pintarLista(); });
@@ -566,5 +690,5 @@
   else init();
 
   // Solo para pruebas
-  window.contactarInterno = { ritmo, calcularLista, telefonoWA, ajustarTexto, buscarEnCatalogo, mensajeBase };
+  window.contactarInterno = { ritmo, calcularLista, telefonoWA, ajustarTexto, buscarEnCatalogo, mensajeBase, filtrarClientes, textoLibre };
 })();
