@@ -1838,12 +1838,13 @@ const MARCA_SIN = "__sin__";
 const viendoProveedor = () => !!provVista && provVista !== "sin" && provVista !== "ult";
 
 // "Últimos cargados": los últimos ULTIMOS_N artículos agregados a mano en el Admin de pelsas-distribuidora
-// (el Admin guarda la fecha y hora de carga en el id de cada artículo nuevo).
+// que todavía no tienen proveedor (el Admin guarda la fecha y hora de carga en el id de cada artículo nuevo).
+// Al asignarles proveedor salen de la lista y entran los siguientes.
 const ULTIMOS_N = 20;
 function codigosUltimosCargados() {
   const porCodigo = new Map(); // código -> fecha/hora de carga más reciente
   listaProductosUnicos().forEach((p) => {
-    if (!p.ts || !p.codigo) return;
+    if (!p.ts || !p.codigo || tieneProveedor(p.clave)) return;
     const c = String(p.codigo);
     if ((porCodigo.get(c) || 0) < p.ts) porCodigo.set(c, p.ts);
   });
@@ -1885,7 +1886,7 @@ function productosFiltradosProv() {
         if (!tokens.every((t) => texto.includes(t))) return false;
       }
       if (provVista === "sin") return !tieneProveedor(p.clave);
-      if (provVista === "ult") return true;
+      if (provVista === "ult") return !tieneProveedor(p.clave);
       if (provVista) { const m = mapaProv[p.clave]; return !!(m && String(m.proveedor_id) === String(provVista)); }
       return true;
     });
