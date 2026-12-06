@@ -186,13 +186,15 @@ async function cargarCatalogoDistribuidora() {
         const codigo = String(p.art || p.id || "");
         const foto = fotoDe(p, codigo);
         const nombre = String(p.name || "");
+        const mTs = /_(\d{12,14})$/.exec(String(p.id || ""));
+        const ts = mTs ? Number(mTs[1]) : 0; // fecha/hora de carga (solo artículos cargados a mano en el Admin)
         const unit = Number(p.unit) || 0;
         const caja = Number(p.caja) || 0;
         if (unit && caja && unit !== caja) {
-          out.push({ codigo, nombre: `${nombre} (unidad)`, precio: unit, busqueda, marca: nombreMarca, foto });
-          out.push({ codigo, nombre: `${nombre} (${p.present || "caja"})`, precio: caja, busqueda, marca: nombreMarca, foto });
+          out.push({ codigo, nombre: `${nombre} (unidad)`, precio: unit, busqueda, marca: nombreMarca, foto, ts });
+          out.push({ codigo, nombre: `${nombre} (${p.present || "caja"})`, precio: caja, busqueda, marca: nombreMarca, foto, ts });
         } else {
-          out.push({ codigo, nombre: p.present ? `${nombre} (${p.present})` : nombre, precio: unit || caja, busqueda, marca: nombreMarca, foto });
+          out.push({ codigo, nombre: p.present ? `${nombre} (${p.present})` : nombre, precio: unit || caja, busqueda, marca: nombreMarca, foto, ts });
         }
       });
     });
@@ -1833,15 +1835,32 @@ let provVista = "";        // qué se está viendo: "" = todos, "sin" = sin prov
 let provVisibles = [];     // productos que se ven ahora (para contar los tildados)
 let provMarcaBtn = null;   // marca elegida con los botones al ver un proveedor: null = ninguna todavía, "" = todas, MARCA_SIN = sin marca, o el nombre
 const MARCA_SIN = "__sin__";
-const viendoProveedor = () => !!provVista && provVista !== "sin";
+const viendoProveedor = () => !!provVista && provVista !== "sin" && provVista !== "ult";
+
+// "Últimos cargados": los últimos ULTIMOS_N artículos agregados a mano en el Admin de pelsas-distribuidora
+// (el Admin guarda la fecha y hora de carga en el id de cada artículo nuevo).
+const ULTIMOS_N = 20;
+function codigosUltimosCargados() {
+  const porCodigo = new Map(); // código -> fecha/hora de carga más reciente
+  listaProductosUnicos().forEach((p) => {
+    if (!p.ts || !p.codigo) return;
+    const c = String(p.codigo);
+    if ((porCodigo.get(c) || 0) < p.ts) porCodigo.set(c, p.ts);
+  });
+  return new Set([...porCodigo.entries()].sort((a, b) => b[1] - a[1]).slice(0, ULTIMOS_N).map((e) => e[0]));
+}
 
 function listaProductosUnicos() {
   const vistos = new Map();
   [...productosManuales, ...productos].forEach((p) => {
     const codigo = p.codigo;
     const k = claveProd(codigo, p.nombre);
-    if (!vistos.has(k)) vistos.set(k, { clave: k, codigo, nombre: p.nombre, precio: p.precio, busqueda: p.busqueda || "", marca: p.marca || "" });
-    else if (!vistos.get(k).marca && p.marca) { const v = vistos.get(k); v.marca = p.marca; v.busqueda = p.busqueda || v.busqueda; }
+    if (!vistos.has(k)) vistos.set(k, { clave: k, codigo, nombre: p.nombre, precio: p.precio, busqueda: p.busqueda || "", marca: p.marca || "", ts: p.ts || 0 });
+    else {
+      const v = vistos.get(k);
+      if (!v.marca && p.marca) { v.marca = p.marca; v.busqueda = p.busqueda || v.busqueda; }
+      if ((p.ts || 0) > v.ts) v.ts = p.ts;
+    }
   });
   return [...vistos.values()];
 }
@@ -1855,19 +1874,22 @@ function productosFiltradosProv() {
   const porProv = viendoProveedor();
   if (porProv && provMarcaBtn === null) return []; // con un proveedor elegido, los productos aparecen al clickear una marca
   const marca = porProv ? provMarcaBtn : document.getElementById("provMarca").value; // "" = todas las marcas
-  return listaProductosUnicos()
+  const ultimos = provVista === "ult" ? codigosUltimosCargados() : null;
+  const lista = listaProductosUnicos()
     .filter((p) => {
-      if (marca === MARCA_SIN) { if (p.marca) return false; }
+      if (ultimos) { if (!ultimos.has(String(p.codigo))) return false; }
+      else if (marca === MARCA_SIN) { if (p.marca) return false; }
       else if (marca && p.marca !== marca) return false;
       if (tokens.length) {
         const texto = (p.codigo + " " + p.nombre + " " + p.busqueda).toLowerCase();
         if (!tokens.every((t) => texto.includes(t))) return false;
       }
       if (provVista === "sin") return !tieneProveedor(p.clave);
+      if (provVista === "ult") return true;
       if (provVista) { const m = mapaProv[p.clave]; return !!(m && String(m.proveedor_id) === String(provVista)); }
       return true;
-    })
-    .sort((a, b) => _cmp(a.nombre, b.nombre));
+    });
+  return lista.sort(ultimos ? (a, b) => (b.ts - a.ts) || _cmp(a.nombre, b.nombre) : (a, b) => _cmp(a.nombre, b.nombre));
 }
 
 function setupProveedores() {
@@ -2321,7 +2343,7 @@ function renderChips() {
     const m = mapaProv[p.clave];
     if (m && m.proveedor_id != null) cuenta[m.proveedor_id] = (cuenta[m.proveedor_id] || 0) + 1; else sin++;
   });
-  if (provVista && provVista !== "sin" && !proveedores.some((p) => String(p.id) === String(provVista))) provVista = "";
+  if (provVista && provVista !== "sin" && provVista !== "ult" && !proveedores.some((p) => String(p.id) === String(provVista))) provVista = "";
   if (!viendoProveedor()) provMarcaBtn = null;
   const chip = (vista, texto, n) => {
     const activo = String(provVista) === String(vista);
@@ -2332,12 +2354,13 @@ function renderChips() {
   document.getElementById("provChips").innerHTML =
     chip("", "Todos", todos.length) +
     chip("sin", "Sin proveedor", sin) +
+    chip("ult", "Últimos cargados", codigosUltimosCargados().size) +
     proveedores.map((p) => chip(String(p.id), p.nombre, cuenta[p.id] || 0)).join("");
 
   // Marcas del proveedor elegido (reemplazan al desplegable de marcas mientras se ve un proveedor)
   const contMarcas = document.getElementById("provMarcasBtns");
   const selMarca = document.getElementById("provMarca");
-  if (!viendoProveedor()) { contMarcas.innerHTML = ""; selMarca.style.display = ""; return; }
+  if (!viendoProveedor()) { contMarcas.innerHTML = ""; selMarca.style.display = provVista === "ult" ? "none" : ""; return; }
   selMarca.style.display = "none";
   const grupos = {};
   todos.forEach((p) => {
