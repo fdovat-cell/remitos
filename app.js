@@ -113,6 +113,7 @@ let modalItemEditandoModo = "manual";
 let editandoRemitoId = null; // id del remito guardado que se está editando (null = remito nuevo)
 let mostrarCostos = false;   // columna Costo visible en el remito en edición
 let descuentoPct = 0;        // % de descuento contado del remito en edición (0 = sin descuento)
+const selClientes = new Set(); // ids (como texto) de los clientes tildados en la lista para imprimir
 
 // ===================================================================
 // Init
@@ -1047,13 +1048,60 @@ function setupClientes() {
   document.getElementById("listaOrden").addEventListener("change", renderClientesLista);
   document.getElementById("btnImprimirLista").addEventListener("click", () => {
     if (!window.jspdf) return;
-    mostrarVistaPrevia(construirPDFListaClientes(), `lista-clientes-${fechaHoyLocal()}.pdf`, "Lista de clientes");
+    const titulo = selClientes.size ? "Lista de clientes (marcados)" : "Lista de clientes";
+    mostrarVistaPrevia(construirPDFListaClientes(), `lista-clientes-${fechaHoyLocal()}.pdf`, titulo);
   });
   document.getElementById("btnEditarCliente").addEventListener("click", () => {
     if (clienteFichaActual) abrirModalCliente(clienteFichaActual);
   });
   document.getElementById("btnEliminarCliente").addEventListener("click", eliminarClienteActual);
   setupFusionarCliente();
+  setupSeleccionClientes();
+}
+
+// ---- Casillas para imprimir solo algunos clientes ----
+// Cada cliente de la lista tiene una casilla. Si hay clientes marcados, "Imprimir lista" imprime solo esos
+// (en el orden elegido); si no hay ninguno marcado, imprime todos los que se ven, como siempre.
+// Los controles se crean desde acá, sin tocar index.html.
+function setupSeleccionClientes() {
+  const ul = document.getElementById("clientesLista");
+  if (!ul || document.getElementById("clientesSeleccion")) return;
+  const barra = document.createElement("div");
+  barra.id = "clientesSeleccion";
+  barra.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0;font-size:13px;";
+  barra.innerHTML = `<button type="button" id="btnTildarVisibles" class="btn-secondary">Tildar los que se ven</button><button type="button" id="btnDestildarClientes" class="btn-secondary">Destildar todos</button><span id="clientesSelCant" class="hint" style="margin:0;"></span>`;
+  ul.insertAdjacentElement("beforebegin", barra);
+
+  document.getElementById("btnTildarVisibles").addEventListener("click", () => {
+    clientesFiltrados().forEach((c) => selClientes.add(String(c.id)));
+    renderClientesLista();
+  });
+  document.getElementById("btnDestildarClientes").addEventListener("click", () => {
+    selClientes.clear();
+    renderClientesLista();
+  });
+  actualizarSeleccionClientes();
+}
+
+// Actualiza el contador y el texto del botón "Imprimir lista".
+function actualizarSeleccionClientes() {
+  const n = selClientes.size;
+  const cant = document.getElementById("clientesSelCant");
+  if (cant) cant.textContent = n
+    ? `${n} marcado${n === 1 ? "" : "s"} · se imprimen solo ${n === 1 ? "ese" : "esos"}`
+    : "Sin marcar: se imprimen todos los que se ven";
+  const btn = document.getElementById("btnImprimirLista");
+  if (btn) {
+    if (btn.dataset.txtOriginal === undefined) btn.dataset.txtOriginal = btn.textContent;
+    btn.textContent = n ? `Imprimir marcados (${n})` : btn.dataset.txtOriginal;
+  }
+}
+
+// Clientes que salen en el PDF: los marcados (en el orden elegido) o, si no hay ninguno, los que se ven.
+function clientesParaImprimir() {
+  if (!selClientes.size) return clientesFiltrados();
+  const orden = document.getElementById("listaOrden").value;
+  return ordenarClientes(clientesCache.filter((c) => selClientes.has(String(c.id))), orden);
 }
 
 // ===================================================================
@@ -1267,6 +1315,10 @@ async function cargarClientes() {
     return b._ultimaFecha.localeCompare(a._ultimaFecha);
   });
 
+  // Si un cliente tildado ya no existe (se eliminó o fusionó), se destilda.
+  const idsVigentes = new Set(clientesCache.map((c) => String(c.id)));
+  [...selClientes].forEach((k) => { if (!idsVigentes.has(k)) selClientes.delete(k); });
+
   renderClientesLista();
 }
 
@@ -1311,7 +1363,7 @@ function construirPDFListaClientes() {
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF();
   const orden = document.getElementById("listaOrden").value;
-  const lista = clientesFiltrados();
+  const lista = clientesParaImprimir();
 
   const cabecera = (y) => {
     doc.setFontSize(9);
@@ -1329,7 +1381,8 @@ function construirPDFListaClientes() {
   doc.setFontSize(16);
   doc.text("Lista de clientes", 14, 18);
   doc.setFontSize(9);
-  doc.text(`Orden: ${ETIQUETA_ORDEN[orden]}  ·  ${lista.length} cliente${lista.length === 1 ? "" : "s"}  ·  ${fechaHoyLocal()}`, 14, 25);
+  const detalleMarcados = selClientes.size ? " (marcados)" : "";
+  doc.text(`Orden: ${ETIQUETA_ORDEN[orden]}  ·  ${lista.length} cliente${lista.length === 1 ? "" : "s"}${detalleMarcados}  ·  ${fechaHoyLocal()}`, 14, 25);
 
   let y = cabecera(34);
   doc.setFontSize(9);
@@ -1360,11 +1413,20 @@ function renderClientesLista() {
         ? `hace ${dias} día${dias === 1 ? "" : "s"}`
         : "sin compras";
       if (document.getElementById("listaOrden").value === "compra") sub = `${money(c._totalComprado)} comprado · ${sub}`;
-      li.innerHTML = `<div class="cliente-li-nombre">#${c.numero ?? "—"} ${esc(c.nombre)}${etiquetaProveedor(c)}</div><div class="cliente-li-dir">${esc(c.direccion || "sin dirección")}</div><div class="cliente-li-sub">${sub}</div>`;
+      const marcado = selClientes.has(String(c.id));
+      li.innerHTML = `<div style="display:flex;gap:10px;align-items:flex-start;"><input type="checkbox" class="cli-chk" ${marcado ? "checked" : ""} title="Marcar para imprimir" style="flex:none;width:18px;height:18px;margin:3px 0 0;cursor:pointer;"><div style="flex:1;min-width:0;"><div class="cliente-li-nombre">#${c.numero ?? "—"} ${esc(c.nombre)}${etiquetaProveedor(c)}</div><div class="cliente-li-dir">${esc(c.direccion || "sin dirección")}</div><div class="cliente-li-sub">${sub}</div></div></div>`;
       if (clienteFichaActual && clienteFichaActual.id === c.id) li.classList.add("active");
+      const chk = li.querySelector(".cli-chk");
+      chk.addEventListener("click", (e) => {
+        e.stopPropagation(); // tildar no abre la ficha del cliente
+        const k = String(c.id);
+        if (chk.checked) selClientes.add(k); else selClientes.delete(k);
+        actualizarSeleccionClientes();
+      });
       li.addEventListener("click", () => abrirFichaCliente(c));
       lista.appendChild(li);
     });
+  actualizarSeleccionClientes();
 }
 
 async function abrirFichaCliente(c) {
